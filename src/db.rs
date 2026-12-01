@@ -18,12 +18,19 @@ pub fn open(config: &Config) -> Result<DbPool, AppError> {
             .map_err(|e| AppError::internal(format!("创建数据目录失败：{e}")))?;
     }
 
+    // WAL 模式写入库文件，只需设置一次：建池时 r2d2 会并发补满连接，
+    // 全新库首次切到 WAL 需要独占锁，放在每个连接的初始化里会互相撞锁并打出 ERROR 日志
+    let conn = Connection::open(&config.db_path).map_err(AppError::from)?;
+    let _mode: String = conn
+        .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+        .map_err(AppError::from)?;
+    drop(conn);
+
     // 每个连接建立时执行的设置
     let manager = SqliteConnectionManager::file(&config.db_path).with_init(|conn| {
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;",
         )?;
-        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
         Ok(())
     });
 
