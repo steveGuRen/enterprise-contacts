@@ -1,0 +1,8 @@
+/target
+/data
+/test/results/
+*.tmp
+*.db
+*.db-wal
+*.db-shm
+/.idea/
