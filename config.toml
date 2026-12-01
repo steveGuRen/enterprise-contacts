@@ -1,0 +1,6 @@
+# 服务配置。密码不写在这里：初始管理员密码取自环境变量 CONTACT_ADMIN_PASSWORD。
+host = "127.0.0.1"
+port = 8080
+db_path = "data/contact.db"
+pool_size = 5
+default_tenant_name = "默认企业"

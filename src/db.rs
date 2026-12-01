@@ -1,0 +1,74 @@
+use crate::auth;
+use crate::config::Config;
+use crate::error::AppError;
+use crate::model::{self, PERMISSIONS};
+use r2d2::Pool;
+use r2d2_sqlite::SqliteConnectionManager;
+use rusqlite::Connection;
+
+/// 连接池类型。controller 通过 State 拿到它，再用 pool.get() 取连接。
+pub type DbPool = Pool<SqliteConnectionManager>;
+
+/// 打开数据库文件：建表、写入权限码、首次启动时创建默认租户。返回连接池。
+pub fn open(config: &Config) -> Result<DbPool, AppError> {
+    if let Some(dir) = config.db_path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| AppError::internal(format!("创建数据目录失败：{e}")))?;
+    }
+
+    // 每个连接建立时执行的设置
+    let manager = SqliteConnectionManager::file(&config.db_path).with_init(|conn| {
+        conn.execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;",
+        )?;
+        let _mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        Ok(())
+    });
+
+    let pool: DbPool = Pool::builder()
+        .max_size(config.pool_size)
+        .build(manager)
+        .map_err(|e| AppError::internal(format!("创建连接池失败：{e}")))?;
+
+    let mut conn = pool.get()?;
+    conn.execute_batch(model::SCHEMA).map_err(AppError::from)?;
+    seed(&mut conn, &config.default_tenant_name)?;
+    tracing::info!("数据库就绪：{}", config.db_path.display());
+    Ok(pool)
+}
+
+/// 写入内置权限码；tenant 表为空时创建默认租户。
+fn seed(conn: &mut Connection, default_tenant_name: &str) -> Result<(), AppError> {
+    for (code, name) in PERMISSIONS.iter() {
+        conn.execute(
+            "INSERT OR IGNORE INTO permission (code, name) VALUES (?1, ?2)",
+            rusqlite::params![code, name],
+        )?;
+    }
+
+    let tenant_count: i64 = conn.query_row("SELECT count(*) FROM tenant", [], |r| r.get(0))?;
+    if tenant_count > 0 {
+        return Ok(());
+    }
+
+    // 密码不放配置文件：取环境变量；没有设置时生成随机密码并在日志里打印一次
+    let from_env = std::env::var("CONTACT_ADMIN_PASSWORD")
+        .ok()
+        .filter(|p| !p.is_empty());
+    let (password, generated) = match from_env {
+        Some(p) => (p, false),
+        None => (auth::random_password(8)?, true),
+    };
+    let password_hash = auth::hash_password(&password)?;
+    let tenant_id =
+        model::tenant::create_tenant(conn, "default", default_tenant_name, &password_hash)?;
+    tracing::info!("已创建默认租户 default（id={tenant_id}）及管理员账号 admin");
+    if generated {
+        tracing::warn!(
+            "未设置环境变量 CONTACT_ADMIN_PASSWORD，已为管理员 admin 生成随机密码：{password}（只显示这一次，请登录后修改）"
+        );
+    }
+    Ok(())
+}
