@@ -1,12 +1,20 @@
 use crate::db::DbPool;
 use crate::error::AppError;
-use axum::{Router, routing::any};
+use crate::view;
+use axum::{Json, Router, routing::any};
+use serde_json::json;
 
 /// 路由表。业务接口在后续节点里逐个加在这里。
 pub fn router(pool: DbPool) -> Router {
     Router::new()
+        .route("/healthz", axum::routing::get(healthz))
         .route("/{*path}", any(not_found))
         .with_state(pool)
+}
+
+/// 存活检查：进程能应答即视为健康。公开接口，不校验令牌，也不访问数据库。
+async fn healthz() -> Json<serde_json::Value> {
+    view::ok(json!({ "status": "healthy" }))
 }
 
 /// 未登记的路径统一返回 1004，与业务接口的错误格式一致

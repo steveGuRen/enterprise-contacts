@@ -189,3 +189,13 @@ db_snapshot() {
     echo "$t=$(db_count "$t")"
   done
 }
+
+# db_digest：全部表全部行的内容摘要。比 db_snapshot 更严格：行内字段被修改（行数不变）也能发现。
+# 用法：BEFORE=$(db_digest); ...; expect "数据不变" "$(db_digest)" "$BEFORE"
+db_digest() {
+  local t
+  for t in $ALL_TABLES; do
+    echo "== $t"
+    db "SELECT * FROM $t ORDER BY 1, 2"
+  done | md5sum | cut -d' ' -f1
+}

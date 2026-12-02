@@ -4,6 +4,7 @@ mod controller;
 mod db;
 mod error;
 mod model;
+mod view;
 
 use std::process::ExitCode;
 use tracing_subscriber::EnvFilter;
