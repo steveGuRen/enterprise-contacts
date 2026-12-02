@@ -199,3 +199,17 @@ db_digest() {
     db "SELECT * FROM $t ORDER BY 1, 2"
   done | md5sum | cut -d' ' -f1
 }
+
+# db_exec "<SQL>"：对测试库执行一条写语句（INSERT、UPDATE、DELETE），用来直接准备测试数据
+db_exec() {
+  db "$1"
+}
+
+# new_token <user_id>：直接往 token 表写入一个测试令牌（有效期 1 天），并输出令牌。
+# 登录接口是节点 3 才有，在它完成之前，脚本用这个函数拿令牌。
+new_token() {
+  local token
+  token="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+  db_exec "INSERT INTO token (token, user_id, expires_at) VALUES ('$token', $1, datetime('now', '+1 day'))"
+  echo "$token"
+}

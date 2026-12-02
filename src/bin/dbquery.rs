@@ -1,6 +1,7 @@
-//! 测试用的小工具：对 SQLite 文件执行一条查询并打印结果，供 test/*.sh 核对数据。
+//! 测试用的小工具：对 SQLite 文件执行一条 SQL，供 test/*.sh 核对数据和准备测试数据。
 //! 用法：dbquery <数据库文件> "<SQL>"
-//! 输出：每行一条记录，列之间用 | 分隔，空值显示为 NULL。查询出错时退出码为 1。
+//! 输出：有结果集时（如 SELECT），每行一条记录，列之间用 | 分隔，空值显示为 NULL；
+//! 没有结果集的语句（如 INSERT）只执行，不输出。SQL 出错时退出码为 1。
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 
