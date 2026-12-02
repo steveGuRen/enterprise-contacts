@@ -6,6 +6,12 @@ use serde_json::json;
 /// 统一错误类型。每个变体对应一个错误码和一个 HTTP 状态码。
 #[derive(Debug)]
 pub enum AppError {
+    /// 1000：参数错误
+    BadRequest(String),
+    /// 1001：未登录、令牌无效或已过期、账号已被停用
+    Unauthorized(String),
+    /// 1003：无权限
+    Forbidden(String),
     /// 1004：对象不存在，或属于别的租户
     NotFound(String),
     /// 1009：冲突，如名称重复、有下属部门不能删
@@ -17,6 +23,18 @@ pub enum AppError {
 }
 
 impl AppError {
+    pub fn bad_request(msg: &str) -> Self {
+        AppError::BadRequest(msg.to_string())
+    }
+
+    pub fn unauthorized(msg: &str) -> Self {
+        AppError::Unauthorized(msg.to_string())
+    }
+
+    pub fn forbidden(msg: &str) -> Self {
+        AppError::Forbidden(msg.to_string())
+    }
+
     pub fn not_found(msg: &str) -> Self {
         AppError::NotFound(msg.to_string())
     }
@@ -32,6 +50,9 @@ impl AppError {
     /// 返回（HTTP 状态码，业务错误码，提示信息）
     fn parts(&self) -> (StatusCode, i32, String) {
         match self {
+            AppError::BadRequest(msg) => (StatusCode::BAD_REQUEST, 1000, msg.clone()),
+            AppError::Unauthorized(msg) => (StatusCode::UNAUTHORIZED, 1001, msg.clone()),
+            AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, 1003, msg.clone()),
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, 1004, msg.clone()),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, 1009, msg.clone()),
             AppError::Db(e) => {
@@ -66,5 +87,47 @@ impl From<rusqlite::Error> for AppError {
 impl From<r2d2::Error> for AppError {
     fn from(e: r2d2::Error) -> Self {
         AppError::internal(format!("获取数据库连接失败：{e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    /// 把错误转成响应，返回（HTTP 状态码, 响应体 JSON）
+    async fn respond(err: AppError) -> (StatusCode, serde_json::Value) {
+        let response = err.into_response();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn each_variant_has_its_own_status_and_code() {
+        let cases = [
+            (AppError::bad_request("x"), StatusCode::BAD_REQUEST, 1000),
+            (AppError::unauthorized("x"), StatusCode::UNAUTHORIZED, 1001),
+            (AppError::forbidden("x"), StatusCode::FORBIDDEN, 1003),
+            (AppError::not_found("x"), StatusCode::NOT_FOUND, 1004),
+            (AppError::conflict("x"), StatusCode::CONFLICT, 1009),
+            (
+                AppError::internal("x".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                1500,
+            ),
+        ];
+        for (err, status, code) in cases {
+            let (got_status, body) = respond(err).await;
+            assert_eq!(got_status, status);
+            assert_eq!(body, json!({ "code": code, "msg": "x" }));
+        }
+    }
+
+    #[tokio::test]
+    async fn database_error_detail_is_not_returned() {
+        let (status, body) = respond(AppError::Db(rusqlite::Error::InvalidQuery)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body, json!({ "code": 1500, "msg": "数据库错误" }));
     }
 }

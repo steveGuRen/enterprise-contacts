@@ -4,7 +4,7 @@ use crate::error::AppError;
 use crate::model::{self, PERMISSIONS};
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 /// 连接池类型。controller 通过 State 拿到它，再用 pool.get() 取连接。
 pub type DbPool = Pool<SqliteConnectionManager>;
@@ -69,8 +69,12 @@ fn seed(conn: &mut Connection, default_tenant_name: &str) -> Result<(), AppError
         None => (auth::random_password(8)?, true),
     };
     let password_hash = auth::hash_password(&password)?;
+
+    // 默认租户由系统创建，没有操作人，所以不写审计日志
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let tenant_id =
-        model::tenant::create_tenant(conn, "default", default_tenant_name, &password_hash)?;
+        model::tenant::create_tenant(&tx, "default", default_tenant_name, &password_hash)?;
+    tx.commit()?;
     tracing::info!("已创建默认租户 default（id={tenant_id}）及管理员账号 admin");
     if generated {
         tracing::warn!(

@@ -1,14 +1,17 @@
+pub mod tenant;
+
 use crate::db::DbPool;
 use crate::error::AppError;
 use crate::view;
-use axum::{Json, Router, routing::any};
+use axum::{Json, Router, routing};
 use serde_json::json;
 
 /// 路由表。业务接口在后续节点里逐个加在这里。
 pub fn router(pool: DbPool) -> Router {
     Router::new()
-        .route("/healthz", axum::routing::get(healthz))
-        .route("/{*path}", any(not_found))
+        .route("/healthz", routing::get(healthz))
+        .route("/api/v1/tenants", routing::post(tenant::create))
+        .route("/{*path}", routing::any(not_found))
         .with_state(pool)
 }
 

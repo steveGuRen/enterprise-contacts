@@ -33,8 +33,11 @@ expect "管理员账号 admin 1 行" \
 expect "管理员密码保存为 argon2 哈希" "$(db "SELECT substr(password_hash,1,10) FROM user")" '$argon2id$'
 expect "密码哈希里没有明文" \
   "$(db "SELECT count(*) FROM user WHERE password_hash LIKE '%$TEST_ADMIN_PW%'")" "0"
-expect "业务表为空：employee / role_grant / token / audit_log" \
-  "$(db_count employee)-$(db_count role_grant)-$(db_count token)-$(db_count audit_log)" "0-0-0-0"
+expect "业务表为空：employee / token / audit_log" \
+  "$(db_count employee)-$(db_count token)-$(db_count audit_log)" "0-0-0"
+expect "管理员 admin 对根部门有一条授权（super_admin，范围 2）" \
+  "$(db "SELECT g.tenant_id||'|'||g.user_id||'|'||r.name||'|'||g.dept_id||'|'||g.scope FROM role_grant g JOIN role r ON r.id=g.role_id")" \
+  "1|1|super_admin|1|2"
 
 # ---------- [2/5] 重复启动 ----------
 echo
