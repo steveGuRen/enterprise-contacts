@@ -71,6 +71,11 @@ http POST $URL "expired-token" "$(body t1 'T1 公司' "$GUEST_PW")"
 expect_code "令牌已过期" 401 1001
 http POST $URL "$DISABLED_TOKEN" "$(body t1 'T1 公司' "$GUEST_PW")"
 expect_code "账号已被停用" 401 1001
+# 先鉴权、后看请求体：未登录时请求体有问题，也返回未登录而不是参数错误
+http POST $URL "" "not-json"
+expect_code "未登录且请求体不是 JSON：仍返回未登录" 401 1001
+http POST $URL "not-a-real-token" "not-json"
+expect_code "令牌无效且请求体不是 JSON：仍返回未登录" 401 1001
 expect "以上请求都没有改动数据库" "$(db_digest)" "$BEFORE"
 expect "库里仍然只有默认租户" "$(db_count tenant)" "1"
 expect "没有写入审计日志" "$(db_count audit_log)" "0"
@@ -116,6 +121,9 @@ BEFORE=$(db_digest)
 http POST $URL "$NOPERM_TOKEN" "$(body t2 'T2 公司' "$GUEST_PW")"
 expect_code "没有 perm:manage 的账号创建租户" 403 1003
 expect "提示里带出缺少的权限码" "$(jget '"perm:manage" in d.get("msg", "")')" "True"
+# 先鉴权、后看请求体：无权限时请求体有问题，也返回无权限而不是参数错误
+http POST $URL "$NOPERM_TOKEN" "not-json"
+expect_code "无权限且请求体不是 JSON：仍返回无权限" 403 1003
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
 # ---------- [5/8] 其他租户的管理员 ----------
@@ -126,6 +134,8 @@ ACME_ADMIN_TOKEN=$(new_token "$ACME_ADMIN_ID")
 BEFORE=$(db_digest)
 http POST $URL "$ACME_ADMIN_TOKEN" "$(body t3 'T3 公司' "$GUEST_PW")"
 expect_code "非默认租户的管理员创建租户" 403 1003
+http POST $URL "$ACME_ADMIN_TOKEN" "not-json"
+expect_code "非默认租户的管理员且请求体不是 JSON：仍返回无权限" 403 1003
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
 # ---------- [6/8] 参数非法 ----------
@@ -163,6 +173,14 @@ http POST $URL "$ADMIN_TOKEN" "$(body default '冒充默认租户' "$GUEST_PW")"
 expect_code "编码 default 已被占用" 409 1009
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
+# 密码不写进日志：服务日志里搜不到任何明文密码（默认租户的、acme 的、请求里带的）
+password_lines_in_log() {
+  grep -c -F -e "$TEST_ADMIN_PW" -e "$ACME_PW" -e "$GUEST_PW" "$SERVER_LOG"
+}
+expect "服务日志有内容（否则下面的检查没有意义）" \
+  "$([ "$(grep -c 'listening on' "$SERVER_LOG")" -ge 1 ] && echo yes || echo no)" "yes"
+expect "服务日志里没有明文密码" "$(password_lines_in_log)" "0"
+
 # ---------- [8/8] 重启后 ----------
 echo
 echo "[8/8] 重启服务后数据不变"
@@ -176,6 +194,7 @@ http GET /healthz
 expect_code "重启后 /healthz 正常" 200 0
 expect "库里共有 2 个租户：default、acme" "$(db "SELECT code FROM tenant ORDER BY id" | tr '\n' ' ')" "default acme "
 stop_server
+expect "重启后的服务日志里没有明文密码" "$(password_lines_in_log)" "0"
 
 # ---------- 汇总 ----------
 echo
