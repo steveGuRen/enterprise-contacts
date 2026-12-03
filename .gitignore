@@ -1,6 +1,8 @@
 /target
 /data
 /test/results/
+/test/local.env
+/test/local.curl.sh
 *.tmp
 *.db
 *.db-wal
