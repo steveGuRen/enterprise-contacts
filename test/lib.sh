@@ -206,7 +206,7 @@ db_exec() {
 }
 
 # new_token <user_id>：直接往 token 表写入一个测试令牌（有效期 1 天），并输出令牌。
-# 登录接口是节点 3 才有，在它完成之前，脚本用这个函数拿令牌。
+# 登录接口是节点 3 实现的。节点 2 的脚本早于它，所以用这个函数拿令牌；之后的脚本应直接调用登录接口。
 new_token() {
   local token
   token="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"

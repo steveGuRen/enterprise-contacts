@@ -66,7 +66,7 @@ fn seed(conn: &mut Connection, default_tenant_name: &str) -> Result<(), AppError
         .filter(|p| !p.is_empty());
     let (password, generated) = match from_env {
         Some(p) => (p, false),
-        None => (auth::random_password(8)?, true),
+        None => (auth::random_hex(8)?, true),
     };
     let password_hash = auth::hash_password(&password)?;
 

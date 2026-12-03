@@ -28,6 +28,91 @@ pub fn find_session_by_token(conn: &Connection, token: &str) -> Result<Option<Se
     Ok(session)
 }
 
+/// 登录时要用到的账号信息
+#[derive(Debug, PartialEq)]
+pub struct LoginUser {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub password_hash: String,
+    pub status: i64,
+    /// 当前是否处于锁定期内
+    pub locked: bool,
+    /// 以前被锁定过、但锁定时间已经过去。这时连续失败次数要从 1 重新计数
+    pub lock_expired: bool,
+}
+
+/// 按租户编码和用户名查找账号，找不到时返回 None。
+pub fn find_for_login(
+    conn: &Connection,
+    tenant_code: &str,
+    username: &str,
+) -> Result<Option<LoginUser>, AppError> {
+    let user = conn
+        .query_row(
+            "SELECT u.id, u.tenant_id, u.password_hash, u.status,
+                    (u.locked_until IS NOT NULL AND u.locked_until > datetime('now')),
+                    (u.locked_until IS NOT NULL AND u.locked_until <= datetime('now'))
+             FROM user u
+             JOIN tenant t ON t.id = u.tenant_id
+             WHERE t.code = ?1 AND u.username = ?2",
+            params![tenant_code, username],
+            |r| {
+                Ok(LoginUser {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    password_hash: r.get(2)?,
+                    status: r.get(3)?,
+                    locked: r.get(4)?,
+                    lock_expired: r.get(5)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(user)
+}
+
+/// 记一次登录失败：连续失败次数加 1；连续失败达到 5 次时锁定 10 分钟。
+/// lock_expired 为真（上一次锁定已过期）时，次数从 1 重新计数。
+pub fn record_login_failure(
+    conn: &Connection,
+    user_id: i64,
+    lock_expired: bool,
+) -> Result<(), AppError> {
+    conn.execute(
+        // 新的失败次数：锁定已过期的从 1 算起，否则在原来的次数上加 1
+        "UPDATE user
+         SET failed_count = CASE WHEN ?2 THEN 1 ELSE failed_count + 1 END,
+             locked_until = CASE
+                 WHEN (CASE WHEN ?2 THEN 1 ELSE failed_count + 1 END) >= 5
+                 THEN datetime('now', '+10 minutes')
+                 ELSE locked_until
+             END
+         WHERE id = ?1",
+        params![user_id, lock_expired],
+    )?;
+    Ok(())
+}
+
+/// 记一次登录成功：更新最近登录时间，清空连续失败次数和锁定时间。
+pub fn record_login_success(conn: &Connection, user_id: i64) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE user
+         SET last_login_at = datetime('now'), failed_count = 0, locked_until = NULL
+         WHERE id = ?1",
+        params![user_id],
+    )?;
+    Ok(())
+}
+
+/// 保存登录令牌，有效期 7 天。
+pub fn insert_token(conn: &Connection, user_id: i64, token: &str) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT INTO token (token, user_id, expires_at) VALUES (?1, ?2, datetime('now', '+7 days'))",
+        params![token, user_id],
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,6 +124,16 @@ mod tests {
             params![token, user_id, offset],
         )
         .unwrap();
+    }
+
+    /// 账号的（连续失败次数, 锁定时间）
+    fn failure_state(conn: &Connection, user_id: i64) -> (i64, Option<String>) {
+        conn.query_row(
+            "SELECT failed_count, locked_until FROM user WHERE id = ?1",
+            params![user_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -73,5 +168,105 @@ mod tests {
         conn.execute("UPDATE user SET status = 0 WHERE id = 1", [])
             .unwrap();
         assert_eq!(find_session_by_token(&conn, "tok-1").unwrap(), None);
+    }
+
+    #[test]
+    fn login_user_reflects_lock_state() {
+        let mut conn = ts::fresh_db();
+        ts::create_tenant(&mut conn, "a", "甲公司");
+
+        let user = find_for_login(&conn, "a", "admin").unwrap().unwrap();
+        assert_eq!(user.id, 1);
+        assert_eq!(user.status, 1);
+        assert!(!user.locked && !user.lock_expired);
+        assert_eq!(find_for_login(&conn, "nope", "admin").unwrap(), None);
+        assert_eq!(find_for_login(&conn, "a", "nope").unwrap(), None);
+
+        conn.execute(
+            "UPDATE user SET locked_until = datetime('now', '+10 minutes') WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let user = find_for_login(&conn, "a", "admin").unwrap().unwrap();
+        assert!(user.locked && !user.lock_expired);
+
+        conn.execute(
+            "UPDATE user SET locked_until = datetime('now', '-1 minute') WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        let user = find_for_login(&conn, "a", "admin").unwrap().unwrap();
+        assert!(!user.locked && user.lock_expired);
+    }
+
+    #[test]
+    fn failures_are_counted_and_lock_at_the_fifth() {
+        let mut conn = ts::fresh_db();
+        let admin_id = ts::create_tenant(&mut conn, "a", "甲公司");
+
+        for n in 1..=4 {
+            record_login_failure(&conn, admin_id, false).unwrap();
+            assert_eq!(failure_state(&conn, admin_id), (n, None));
+        }
+        record_login_failure(&conn, admin_id, false).unwrap();
+
+        let (count, locked_until) = failure_state(&conn, admin_id);
+        assert_eq!(count, 5);
+        assert!(locked_until.is_some(), "连续失败 5 次后应被锁定");
+        let minutes: f64 = conn
+            .query_row(
+                "SELECT (julianday(locked_until) - julianday('now')) * 1440 FROM user WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        // datetime('now') 精确到秒，所以实际值略小于 10 分钟
+        assert!(
+            (9.9..=10.0).contains(&minutes),
+            "应锁定约 10 分钟，实际 {minutes} 分钟"
+        );
+    }
+
+    #[test]
+    fn counting_restarts_after_lock_expires() {
+        let mut conn = ts::fresh_db();
+        let admin_id = ts::create_tenant(&mut conn, "a", "甲公司");
+        for _ in 0..5 {
+            record_login_failure(&conn, admin_id, false).unwrap();
+        }
+        assert_eq!(failure_state(&conn, admin_id).0, 5);
+
+        // 锁定时间过去后再失败一次：次数从 1 重新计数，锁定时间保持为原来那个已经过去的时间
+        record_login_failure(&conn, admin_id, true).unwrap();
+        let (count, locked_until) = failure_state(&conn, admin_id);
+        assert_eq!(count, 1);
+        assert!(locked_until.is_some());
+    }
+
+    #[test]
+    fn success_resets_failures_and_saves_token() {
+        let mut conn = ts::fresh_db();
+        let admin_id = ts::create_tenant(&mut conn, "a", "甲公司");
+        record_login_failure(&conn, admin_id, false).unwrap();
+        record_login_failure(&conn, admin_id, false).unwrap();
+
+        record_login_success(&conn, admin_id).unwrap();
+        insert_token(&conn, admin_id, "tok-1").unwrap();
+
+        assert_eq!(failure_state(&conn, admin_id), (0, None));
+        let (last_login, days): (Option<String>, f64) = conn
+            .query_row(
+                "SELECT u.last_login_at, (julianday(t.expires_at) - julianday('now'))
+                 FROM token t JOIN user u ON u.id = t.user_id
+                 WHERE t.token = 'tok-1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert!(last_login.is_some(), "应更新最近登录时间");
+        assert!(
+            (6.99..=7.0).contains(&days),
+            "令牌有效期应约为 7 天，实际 {days} 天"
+        );
     }
 }
