@@ -1,3 +1,4 @@
+pub mod auth;
 pub mod tenant;
 
 use crate::db::DbPool;
@@ -10,6 +11,7 @@ use serde_json::json;
 pub fn router(pool: DbPool) -> Router {
     Router::new()
         .route("/healthz", routing::get(healthz))
+        .route("/api/v1/auth/login", routing::post(auth::login))
         .route("/api/v1/tenants", routing::post(tenant::create))
         .route("/{*path}", routing::any(not_found))
         .with_state(pool)

@@ -37,12 +37,33 @@ pub(crate) mod test_support {
         conn
     }
 
-    /// 创建租户并提交，返回租户 id
+    /// 创建租户并提交，返回租户 id。管理员 admin 的密码哈希是一个无效的占位值，
+    /// 所以这批账号不能用来测试登录；需要登录时用 create_tenant_with_password。
     pub fn create_tenant(conn: &mut Connection, code: &str, name: &str) -> i64 {
+        create_tenant_with_hash(conn, code, name, "$argon2$hash")
+    }
+
+    /// 创建租户并提交，返回租户 id。管理员 admin 的密码是 password。
+    pub fn create_tenant_with_password(
+        conn: &mut Connection,
+        code: &str,
+        name: &str,
+        password: &str,
+    ) -> i64 {
+        let hash = crate::auth::hash_password(password).unwrap();
+        create_tenant_with_hash(conn, code, name, &hash)
+    }
+
+    fn create_tenant_with_hash(
+        conn: &mut Connection,
+        code: &str,
+        name: &str,
+        admin_password_hash: &str,
+    ) -> i64 {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .unwrap();
-        let id = super::tenant::create_tenant(&tx, code, name, "$argon2$hash").unwrap();
+        let id = super::tenant::create_tenant(&tx, code, name, admin_password_hash).unwrap();
         tx.commit().unwrap();
         id
     }
