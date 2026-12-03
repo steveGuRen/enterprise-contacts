@@ -34,16 +34,22 @@ pub fn install(conn: &mut Connection) -> rusqlite::Result<()> {
 }
 
 /// SQL 文本超过 [`MAX_SQL_LEN`] 个字符时截断并加省略号；按字符边界切，不会切出半个多字节字符。
+/// 多行 SQL 先把换行折叠成空格——保证一条 SQL 在日志里只占一行，续行不会丢失时间戳和 target 前缀。
 fn truncate(sql: &str) -> Cow<'_, str> {
-    if sql.chars().count() <= MAX_SQL_LEN {
-        return Cow::Borrowed(sql);
+    let folded: Cow<'_, str> = if sql.contains('\n') || sql.contains('\r') {
+        Cow::Owned(sql.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+    } else {
+        Cow::Borrowed(sql)
+    };
+    if folded.chars().count() <= MAX_SQL_LEN {
+        return folded;
     }
-    let end = sql
+    let end = folded
         .char_indices()
         .nth(MAX_SQL_LEN)
         .map(|(i, _)| i)
-        .unwrap_or(sql.len());
-    Cow::Owned(format!("{}……", &sql[..end]))
+        .unwrap_or(folded.len());
+    Cow::Owned(format!("{}……", &folded[..end]))
 }
 
 #[cfg(test)]
@@ -81,5 +87,33 @@ mod tests {
         assert!(matches!(out, Cow::Owned(_)));
         assert_eq!(out.chars().count(), MAX_SQL_LEN + 2);
         assert!(out.starts_with(&"汉".repeat(MAX_SQL_LEN)));
+    }
+
+    #[test]
+    fn 多行_sql_折叠成一行() {
+        let sql = "INSERT INTO tenant (code, name)\n  VALUES (?1, ?2)\n  RETURNING id";
+        let out = truncate(sql);
+        assert!(!out.contains('\n'), "输出里不能有换行：{out}");
+        assert!(!out.contains('\r'), "输出里不能有回车：{out}");
+        // 行内的缩进被去掉，但同一行内部的空格保持原样
+        assert!(out.contains("INSERT INTO tenant (code, name) VALUES (?1, ?2) RETURNING id"));
+    }
+
+    #[test]
+    fn 超长的多行_sql_折叠后再截断() {
+        let sql = format!("SELECT *\n  FROM t\n  WHERE {}", "x".repeat(MAX_SQL_LEN));
+        let out = truncate(&sql);
+        let Cow::Owned(out) = out else {
+            panic!("应当截断为 Owned")
+        };
+        assert!(!out.contains('\n'), "折叠后仍要单行：{out}");
+        assert_eq!(out.chars().count(), MAX_SQL_LEN + 2);
+        assert!(out.ends_with("……"));
+    }
+
+    #[test]
+    fn 单行_sql_不受折叠影响() {
+        let sql = "SELECT 1";
+        assert!(matches!(truncate(sql), Cow::Borrowed("SELECT 1")));
     }
 }
