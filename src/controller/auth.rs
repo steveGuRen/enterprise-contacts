@@ -4,6 +4,7 @@ use crate::error::AppError;
 use crate::view;
 use axum::Json;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,4 +32,15 @@ pub async fn login(State(pool): State<DbPool>, body: String) -> Result<Json<Valu
     let mut conn = pool.get()?;
     let token = auth::login(&mut conn, tenant, username, &req.password)?;
     Ok(view::ok(json!({ "token": token })))
+}
+
+/// POST /api/v1/auth/logout：登出，只删除请求所用的这一个令牌。
+/// 不需要请求体；同一账号的其他令牌继续有效。
+pub async fn logout(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    auth::logout(&conn, &headers)?;
+    Ok(view::ok(Value::Null))
 }

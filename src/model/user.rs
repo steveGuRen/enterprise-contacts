@@ -113,6 +113,12 @@ pub fn insert_token(conn: &Connection, user_id: i64, token: &str) -> Result<(), 
     Ok(())
 }
 
+/// 删除一个登录令牌，返回删除的行数。登出只删当前这一个令牌，不影响同账号的其他令牌。
+pub fn delete_token(conn: &Connection, token: &str) -> Result<usize, AppError> {
+    let deleted = conn.execute("DELETE FROM token WHERE token = ?1", params![token])?;
+    Ok(deleted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

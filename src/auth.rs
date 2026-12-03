@@ -96,6 +96,21 @@ pub fn current_user(conn: &Connection, headers: &HeaderMap) -> Result<Session, A
         .ok_or_else(|| AppError::unauthorized("未登录或登录已过期"))
 }
 
+/// 登出：先确认当前令牌有效，再只删除这一个令牌。
+/// 令牌不存在、已过期或账号已停用时返回 1001，不删除任何数据。
+pub fn logout(conn: &Connection, headers: &HeaderMap) -> Result<(), AppError> {
+    let token = bearer_token(headers).ok_or_else(|| AppError::unauthorized("未登录"))?;
+    model::user::find_session_by_token(conn, token)?
+        .ok_or_else(|| AppError::unauthorized("未登录或登录已过期"))?;
+
+    // 正常情况下上面已经查到令牌；这里再检查删除行数，避免并发删除后仍返回成功
+    let deleted = model::user::delete_token(conn, token)?;
+    if deleted == 0 {
+        return Err(AppError::unauthorized("未登录或登录已过期"));
+    }
+    Ok(())
+}
+
 /// 检查账号在某个部门上拥有某个权限，没有则返回 1003。
 pub fn require_permission(
     conn: &Connection,
