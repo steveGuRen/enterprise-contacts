@@ -2,6 +2,7 @@ use crate::auth;
 use crate::config::Config;
 use crate::error::AppError;
 use crate::model::{self, PERMISSIONS};
+use crate::sql_log;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, TransactionBehavior};
@@ -31,6 +32,7 @@ pub fn open(config: &Config) -> Result<DbPool, AppError> {
         conn.execute_batch(
             "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;",
         )?;
+        sql_log::install(conn)?;
         Ok(())
     });
 
