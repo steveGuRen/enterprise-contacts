@@ -4,6 +4,7 @@ mod controller;
 mod db;
 mod error;
 mod model;
+mod sql_log;
 mod view;
 
 use std::process::ExitCode;

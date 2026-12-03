@@ -1,6 +1,10 @@
 /target
 /data
 /test/results/
+/test/local.env
+/test/local.curl.sh
+/.trae/
+/.vscode/
 *.tmp
 *.db
 *.db-wal
