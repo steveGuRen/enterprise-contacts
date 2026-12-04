@@ -113,6 +113,30 @@ pub fn insert_token(conn: &Connection, user_id: i64, token: &str) -> Result<(), 
     Ok(())
 }
 
+/// 在指定租户内创建登录账号，返回新用户 id。必须在调用方的事务里执行。
+/// 同一租户内用户名重复返回 1009；不同租户可以有同名账号。
+pub fn create_user(
+    conn: &Connection,
+    tenant_id: i64,
+    username: &str,
+    password_hash: &str,
+) -> Result<i64, AppError> {
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM user WHERE tenant_id = ?1 AND username = ?2",
+        params![tenant_id, username],
+        |r| r.get(0),
+    )?;
+    if exists > 0 {
+        return Err(AppError::conflict(&format!("用户名 {username} 已存在")));
+    }
+
+    conn.execute(
+        "INSERT INTO user (tenant_id, username, password_hash) VALUES (?1, ?2, ?3)",
+        params![tenant_id, username, password_hash],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
