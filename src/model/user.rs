@@ -113,6 +113,36 @@ pub fn insert_token(conn: &Connection, user_id: i64, token: &str) -> Result<(), 
     Ok(())
 }
 
+/// 取本租户内某个账号的密码哈希。账号不存在或不属于本租户时返回 None。
+pub fn find_password_hash(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+) -> Result<Option<String>, AppError> {
+    let hash = conn
+        .query_row(
+            "SELECT password_hash FROM user WHERE id = ?1 AND tenant_id = ?2",
+            params![user_id, tenant_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(hash)
+}
+
+/// 更新本租户内某个账号的密码哈希，返回更新行数。
+pub fn update_password_hash(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    password_hash: &str,
+) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE user SET password_hash = ?3 WHERE id = ?1 AND tenant_id = ?2",
+        params![user_id, tenant_id, password_hash],
+    )?;
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

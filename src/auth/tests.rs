@@ -297,3 +297,67 @@ fn same_username_in_two_tenants_gets_different_tokens() {
     assert_ne!(a.tenant_id, b.tenant_id);
     assert_ne!(a.user_id, b.user_id);
 }
+
+// ---------- 修改自己的密码 ----------
+
+#[test]
+fn password_change_verifies_old_password_and_keeps_tokens() {
+    let mut conn = setup();
+    let session = Session {
+        user_id: 1,
+        tenant_id: 1,
+    };
+    let old_hash = model::user::find_password_hash(&conn, 1, 1)
+        .unwrap()
+        .unwrap();
+    conn.execute(
+        "INSERT INTO token (token, user_id, expires_at) VALUES ('tok-keep', 1, datetime('now', '+1 day'))",
+        [],
+    )
+    .unwrap();
+
+    let err = change_password(&conn, &session, "Wrong_123456", "New_123456").unwrap_err();
+    assert!(matches!(err, AppError::BadRequest(_)));
+    let same_hash = model::user::find_password_hash(&conn, 1, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(same_hash, old_hash, "原密码错误时哈希不变");
+
+    change_password(&conn, &session, PASSWORD, "New_123456").unwrap();
+    let new_hash = model::user::find_password_hash(&conn, 1, 1)
+        .unwrap()
+        .unwrap();
+    assert_ne!(new_hash, old_hash);
+    assert!(verify_password("New_123456", &new_hash).unwrap());
+    assert!(!verify_password(PASSWORD, &new_hash).unwrap());
+    assert!(
+        model::user::find_session_by_token(&conn, "tok-keep")
+            .unwrap()
+            .is_some()
+    );
+
+    // 新密码可以登录，旧密码不行
+    assert!(try_login(&mut conn, "a", "admin", PASSWORD).is_err());
+    assert!(try_login(&mut conn, "a", "admin", "New_123456").is_ok());
+}
+
+#[test]
+fn password_change_is_limited_to_the_session_tenant() {
+    let conn = setup();
+    // 用户 1 属于租户 1；拿租户 2 的身份不能读到或改到租户 1 的密码
+    let wrong_tenant = Session {
+        user_id: 1,
+        tenant_id: 2,
+    };
+    let err = change_password(&conn, &wrong_tenant, PASSWORD, "New_123456").unwrap_err();
+    assert!(matches!(err, AppError::NotFound(_)));
+
+    let hash = model::user::find_password_hash(&conn, 1, 1)
+        .unwrap()
+        .unwrap();
+    assert!(verify_password(PASSWORD, &hash).unwrap());
+    assert_eq!(
+        model::user::update_password_hash(&conn, 2, 1, "other").unwrap(),
+        0
+    );
+}
