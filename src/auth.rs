@@ -111,6 +111,29 @@ pub fn logout(conn: &Connection, headers: &HeaderMap) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 修改自己的密码：必须先核对原密码。成功后只更新密码哈希，不删除任何令牌。
+/// 原密码错误返回 1000；账号在鉴权后被删除等异常情况返回 1004。
+pub fn change_password(
+    conn: &Connection,
+    session: &Session,
+    old_password: &str,
+    new_password: &str,
+) -> Result<(), AppError> {
+    let password_hash = model::user::find_password_hash(conn, session.tenant_id, session.user_id)?
+        .ok_or_else(|| AppError::not_found("账号不存在"))?;
+    if !verify_password(old_password, &password_hash)? {
+        return Err(AppError::bad_request("原密码错误"));
+    }
+
+    let new_hash = hash_password(new_password)?;
+    let updated =
+        model::user::update_password_hash(conn, session.tenant_id, session.user_id, &new_hash)?;
+    if updated == 0 {
+        return Err(AppError::not_found("账号不存在"));
+    }
+    Ok(())
+}
+
 /// 检查账号在某个部门上拥有某个权限，没有则返回 1003。
 pub fn require_permission(
     conn: &Connection,

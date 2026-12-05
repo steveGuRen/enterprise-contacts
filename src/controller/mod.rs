@@ -13,6 +13,7 @@ pub fn router(pool: DbPool) -> Router {
         .route("/healthz", routing::get(healthz))
         .route("/api/v1/auth/login", routing::post(auth::login))
         .route("/api/v1/auth/logout", routing::post(auth::logout))
+        .route("/api/v1/auth/password", routing::put(auth::change_password))
         .route("/api/v1/tenants", routing::post(tenant::create))
         .route("/{*path}", routing::any(not_found))
         .with_state(pool)
