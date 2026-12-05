@@ -143,14 +143,15 @@ http() {
 }
 
 # http_raw <方法> <路径> <令牌> <十六进制字节>
-# 用 printf 把十六进制转成原始请求体，专门测试非法 UTF-8 不能在鉴权前被框架拒绝。
+# 用项目已依赖的 python3 把十六进制转成原始请求体，不额外要求 xxd。
 http_raw() {
   local method=$1 path=$2 token=${3:-} hex=$4
   local args=(-s -m 15 --noproxy '*' -o "$WORK_DIR/resp.json" -w '%{http_code}'
               -X "$method" "$BASE$path" -H 'Content-Type: application/json'
               --data-binary "@-")
   [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
-  HTTP_CODE=$(printf '%s' "$hex" | xxd -r -p | curl "${args[@]}") || HTTP_CODE=000
+  HTTP_CODE=$(python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$hex" \
+    | curl "${args[@]}") || HTTP_CODE=000
   RESP=$(cat "$WORK_DIR/resp.json" 2>/dev/null)
 }
 
