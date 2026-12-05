@@ -297,3 +297,71 @@ fn same_username_in_two_tenants_gets_different_tokens() {
     assert_ne!(a.tenant_id, b.tenant_id);
     assert_ne!(a.user_id, b.user_id);
 }
+
+// ---------- 登出 ----------
+
+fn add_test_token(conn: &Connection, token: &str, user_id: i64, offset: &str) {
+    conn.execute(
+        "INSERT INTO token (token, user_id, expires_at) VALUES (?1, ?2, datetime('now', ?3))",
+        params![token, user_id, offset],
+    )
+    .unwrap();
+}
+
+#[test]
+fn logout_deletes_only_the_current_token() {
+    let conn = setup();
+    add_test_token(&conn, "tok-current", 1, "+1 day");
+    add_test_token(&conn, "tok-other", 1, "+1 day");
+    add_test_token(&conn, "tok-tenant-b", 2, "+1 day");
+
+    logout(&conn, &headers("Bearer tok-current")).unwrap();
+
+    assert_eq!(
+        model::user::find_session_by_token(&conn, "tok-current").unwrap(),
+        None
+    );
+    assert!(
+        model::user::find_session_by_token(&conn, "tok-other")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        model::user::find_session_by_token(&conn, "tok-tenant-b")
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(token_count(&conn), 2);
+
+    // 重复登出同一个令牌：1001（Unauthorized），且不会误删其他令牌
+    let err = logout(&conn, &headers("Bearer tok-current")).unwrap_err();
+    assert!(matches!(err, AppError::Unauthorized(_)));
+    assert_eq!(token_count(&conn), 2);
+}
+
+#[test]
+fn logout_rejects_missing_unknown_expired_and_disabled_tokens() {
+    let conn = setup();
+    add_test_token(&conn, "tok-expired", 1, "-1 second");
+    add_test_token(&conn, "tok-disabled", 3, "+1 day");
+    conn.execute("UPDATE user SET status = 0 WHERE id = 3", [])
+        .unwrap();
+
+    for value in [
+        "",
+        "Bearer no-such-token",
+        "Bearer tok-expired",
+        "Bearer tok-disabled",
+    ] {
+        let err = if value.is_empty() {
+            logout(&conn, &HeaderMap::new()).unwrap_err()
+        } else {
+            logout(&conn, &headers(value)).unwrap_err()
+        };
+        assert!(
+            matches!(err, AppError::Unauthorized(_)),
+            "应返回未登录错误：{value}"
+        );
+    }
+    assert_eq!(token_count(&conn), 2, "失败的登出不能删除令牌");
+}
