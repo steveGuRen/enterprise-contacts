@@ -3,6 +3,7 @@ use crate::db::DbPool;
 use crate::error::AppError;
 use crate::view;
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use serde::Deserialize;
@@ -47,13 +48,13 @@ pub struct ChangePasswordRequest {
 pub async fn change_password(
     State(pool): State<DbPool>,
     headers: HeaderMap,
-    body: String,
+    body: Bytes,
 ) -> Result<Json<Value>, AppError> {
     let conn = pool.get()?;
     let session = auth::current_user(&conn, &headers)?;
 
-    // 先确认登录，再解析请求体：未登录时即使 JSON 非法也返回 1001
-    let req: ChangePasswordRequest = serde_json::from_str(&body)
+    // 先确认登录，再解析请求体。使用 Bytes 接收，避免非法 UTF-8 在鉴权前被框架拒绝。
+    let req: ChangePasswordRequest = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(&format!("请求体格式错误：{e}")))?;
     if req.old_password.is_empty() || req.new_password.is_empty() || req.confirm_password.is_empty()
     {

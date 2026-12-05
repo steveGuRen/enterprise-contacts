@@ -99,6 +99,14 @@ http PUT "$URL" "no-such-token" "not-json"
 expect_code "坏令牌且请求体不是 JSON：仍返回 1001" 401 1001
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
+http_raw PUT "$URL" "" "fffe"
+expect_code "无令牌且请求体含非法 UTF-8 字节：仍返回统一的 1001，而不是框架 400" 401 1001
+expect "非法 UTF-8 + 未登录：数据库没有变化" "$(db_digest)" "$BEFORE"
+
+http_raw PUT "$URL" "$NOBODY_TOKEN" "fffe"
+expect_code "已登录但无额外权限要求的账号 + 非法 UTF-8：鉴权通过后返回统一 1000" 400 1000
+expect "非法 UTF-8 + 已登录：数据库没有变化" "$(db_digest)" "$BEFORE"
+
 db_exec "INSERT INTO token (token, user_id, expires_at)
          VALUES ('expired-token', $ADMIN_ID, datetime('now', '-1 second'))"
 BEFORE=$(db_digest)
