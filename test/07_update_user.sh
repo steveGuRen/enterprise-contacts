@@ -101,12 +101,18 @@ http PUT "$(url "$ALICE_ID")" "" '{"status":0}'
 expect_code "不带令牌" 401 1001
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
+http_raw PUT "/api/v1/users/%FF" "" "fffe"
+expect_code "无令牌 + 非法 UTF-8 路径和请求体：仍返回统一 1001，而不是框架 400" 401 1001
+expect "非法 UTF-8 + 未登录：数据库没有变化" "$(db_digest)" "$BEFORE"
+
 http PUT "$(url not-an-id)" "no-such-token" "not-json"
 expect_code "坏令牌 + 非法 id + 非法 JSON：仍返回 1001" 401 1001
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
 http PUT "$(url not-an-id)" "$NOBODY_TOKEN" "not-json"
 expect_code "无权限 + 非法 id + 非法 JSON：仍返回 1003" 403 1003
+http_raw PUT "/api/v1/users/%FF" "$NOBODY_TOKEN" "fffe"
+expect_code "无权限 + 非法 UTF-8 路径和请求体：仍返回统一 1003，而不是框架 400" 403 1003
 expect "提示带权限码和根部门" "$(jget "'perm:manage' in d.get('msg', '') and '部门 1' in d.get('msg', '')")" "True"
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
@@ -137,6 +143,12 @@ done
 BEFORE=$(db_digest)
 http PUT "$(url abc)" "$ADMIN_TOKEN" '{"status":0}'
 expect_code "用户 id 不是整数" 400 1000
+expect "数据库没有变化" "$(db_digest)" "$BEFORE"
+http_raw PUT "/api/v1/users/%FF" "$ADMIN_TOKEN" "fffe"
+expect_code "管理员 + 非法 UTF-8 路径和请求体：鉴权后返回统一 1000" 400 1000
+expect "非法 UTF-8 + 管理员：数据库没有变化" "$(db_digest)" "$BEFORE"
+http_raw PUT "$(url "$ALICE_ID")" "$ADMIN_TOKEN" "fffe"
+expect_code "管理员 + 合法 id + 非法 UTF-8 请求体：统一 1000" 400 1000
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 http PUT "/api/v1/users/999999" "$ADMIN_TOKEN" '{"status":0}'
 expect_code "本租户内不存在的用户" 404 1004
