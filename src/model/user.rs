@@ -149,6 +149,50 @@ pub fn update_password_hash(
     Ok(updated)
 }
 
+/// 管理账号时需要读取的目标用户信息。
+#[derive(Debug, PartialEq, Eq)]
+pub struct ManagedUser {
+    pub id: i64,
+    pub username: String,
+    pub status: i64,
+}
+
+/// 按 id 和租户查找被管理的账号。别的租户的账号按「不存在」处理，返回 None。
+pub fn find_managed_user(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+) -> Result<Option<ManagedUser>, AppError> {
+    let user = conn
+        .query_row(
+            "SELECT id, username, status FROM user WHERE id = ?1 AND tenant_id = ?2",
+            params![user_id, tenant_id],
+            |r| {
+                Ok(ManagedUser {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    status: r.get(2)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(user)
+}
+
+/// 管理员重置本租户内某个账号的密码哈希，返回更新行数。
+pub fn reset_password(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    password_hash: &str,
+) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE user SET password_hash = ?3 WHERE id = ?1 AND tenant_id = ?2",
+        params![user_id, tenant_id, password_hash],
+    )?;
+    Ok(updated)
+}
+
 /// 在指定租户内创建登录账号，返回新用户 id。必须在调用方的事务里执行。
 /// 同一租户内用户名重复返回 1009；不同租户可以有同名账号。
 pub fn create_user(
@@ -171,6 +215,31 @@ pub fn create_user(
         params![tenant_id, username, password_hash],
     )?;
     Ok(conn.last_insert_rowid())
+}
+
+/// 停用账号：只改 status，保留失败次数和锁定时间；同时删除它的全部令牌。
+pub fn disable(conn: &Connection, tenant_id: i64, user_id: i64) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE user SET status = 0 WHERE id = ?1 AND tenant_id = ?2",
+        params![user_id, tenant_id],
+    )?;
+    conn.execute(
+        "DELETE FROM token WHERE user_id = ?1
+         AND EXISTS (SELECT 1 FROM user u WHERE u.id = token.user_id AND u.tenant_id = ?2)",
+        params![user_id, tenant_id],
+    )?;
+    Ok(updated)
+}
+
+/// 启用账号：恢复 status，并清空连续失败次数和锁定时间。
+pub fn enable(conn: &Connection, tenant_id: i64, user_id: i64) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE user
+         SET status = 1, failed_count = 0, locked_until = NULL
+         WHERE id = ?1 AND tenant_id = ?2",
+        params![user_id, tenant_id],
+    )?;
+    Ok(updated)
 }
 
 #[cfg(test)]
