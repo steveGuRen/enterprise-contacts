@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod tenant;
+pub mod user;
 
 use crate::db::DbPool;
 use crate::error::AppError;
@@ -15,6 +16,7 @@ pub fn router(pool: DbPool) -> Router {
         .route("/api/v1/auth/logout", routing::post(auth::logout))
         .route("/api/v1/auth/password", routing::put(auth::change_password))
         .route("/api/v1/tenants", routing::post(tenant::create))
+        .route("/api/v1/users", routing::post(user::create))
         .route("/{*path}", routing::any(not_found))
         .with_state(pool)
 }
