@@ -7,6 +7,7 @@ edition = "2024"
 argon2 = "0.6.0"
 axum = "0.8.9"
 getrandom = "0.4.3"
+percent-encoding = "2.3"
 r2d2 = "0.8.10"
 r2d2_sqlite = "0.38.0"
 rusqlite = { version = "0.43.0", features = ["bundled", "trace"] }

@@ -33,14 +33,17 @@ pub async fn update(
     auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
 
     // 不用 Path<String>：它会在进入 handler 前解码并校验 UTF-8，导致非法 %FF 抢先返回框架 400。
-    // OriginalUri 保留原始路径，这里在鉴权和权限检查之后再取最后一段并按 ASCII 整数解析。
+    // OriginalUri 保留原始路径，这里在鉴权和权限检查之后再解码最后一段并解析整数。
     let path = original_uri.path();
     let path_id = path
         .rsplit('/')
         .next()
         .filter(|id| !id.is_empty())
         .ok_or_else(|| AppError::bad_request("用户 id 必须是整数"))?;
-    let user_id: i64 = path_id
+    let decoded_id = percent_encoding::percent_decode_str(path_id)
+        .decode_utf8()
+        .map_err(|_| AppError::bad_request("用户 id 必须是整数"))?;
+    let user_id: i64 = decoded_id
         .parse()
         .map_err(|_| AppError::bad_request("用户 id 必须是整数"))?;
 

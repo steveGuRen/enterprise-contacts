@@ -153,6 +153,9 @@ expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 http PUT "/api/v1/users/999999" "$ADMIN_TOKEN" '{"status":0}'
 expect_code "本租户内不存在的用户" 404 1004
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
+http PUT "/api/v1/users/%39%39%39%39%39%39" "$ADMIN_TOKEN" '{"status":0}'
+expect_code "合法百分号编码的 id 在鉴权后正常解码（999999 不存在，返回 1004 而不是 1000）" 404 1004
+expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
 # ---------- [4/9] 跨租户 ----------
 echo
