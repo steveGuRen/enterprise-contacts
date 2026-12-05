@@ -91,6 +91,10 @@ http POST "$URL" "no-such-token" "not-json"
 expect_code "令牌不存在且请求体不是 JSON：仍返回 1001" 401 1001
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
+http_raw POST "$URL" "" "fffe"
+expect_code "无令牌且请求体含非法 UTF-8 字节：仍返回统一 1001，而不是框架 400" 401 1001
+expect "非法 UTF-8 + 未登录：数据库没有变化" "$(db_digest)" "$BEFORE"
+
 db_exec "INSERT INTO token (token, user_id, expires_at)
          VALUES ('expired-token', $ADMIN_ID, datetime('now', '-1 second'))"
 BEFORE=$(db_digest)
@@ -112,6 +116,8 @@ expect "提示里带出缺少的权限码和根部门" \
   "$(jget "'perm:manage' in d.get('msg', '') and '部门 1' in d.get('msg', '')")" "True"
 http POST "$URL" "$NOBODY_TOKEN" "not-json"
 expect_code "无权限且请求体不是 JSON：仍返回 1003" 403 1003
+http_raw POST "$URL" "$NOBODY_TOKEN" "fffe"
+expect_code "无权限且请求体含非法 UTF-8 字节：仍返回统一 1003，而不是框架 400" 403 1003
 expect "数据库没有变化" "$(db_digest)" "$BEFORE"
 
 # ---------- [4/8] 参数非法 ----------
@@ -138,6 +144,9 @@ BEFORE=$(db_digest)
 http POST "$URL" "$ADMIN_TOKEN" ""
 expect_code "请求体为空" 400 1000
 expect "请求体为空：数据库没有变化" "$(db_digest)" "$BEFORE"
+http_raw POST "$URL" "$ADMIN_TOKEN" "fffe"
+expect_code "管理员请求体含非法 UTF-8 字节：鉴权后返回统一 1000" 400 1000
+expect "非法 UTF-8 + 已登录管理员：数据库没有变化" "$(db_digest)" "$BEFORE"
 
 # ---------- [5/8] 正常创建 ----------
 echo

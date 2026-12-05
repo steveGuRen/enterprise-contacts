@@ -80,6 +80,15 @@ impl IntoResponse for AppError {
 
 impl From<rusqlite::Error> for AppError {
     fn from(e: rusqlite::Error) -> Self {
+        // SQLite 的扩展错误码：2067 = SQLITE_CONSTRAINT_UNIQUE。
+        // 只把唯一约束冲突映射为 1009；NOT NULL、外键等其他约束错误仍是 1500，
+        // 避免把程序错误或数据损坏误报成「名称重复」。
+        if let rusqlite::Error::SqliteFailure(ref err, _) = e
+            && err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        {
+            tracing::warn!("唯一约束冲突：{e:?}");
+            return AppError::conflict("数据已存在或与现有记录冲突");
+        }
         AppError::Db(e)
     }
 }
@@ -129,5 +138,34 @@ mod tests {
         let (status, body) = respond(AppError::Db(rusqlite::Error::InvalidQuery)).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(body, json!({ "code": 1500, "msg": "数据库错误" }));
+    }
+
+    #[test]
+    fn only_sqlite_unique_conflicts_become_1009() {
+        let unique = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE),
+            None,
+        );
+        assert!(matches!(AppError::from(unique), AppError::Conflict(_)));
+
+        let not_null = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL),
+            None,
+        );
+        assert!(matches!(AppError::from(not_null), AppError::Db(_)));
+    }
+
+    #[test]
+    fn real_sqlite_unique_violation_is_mapped_to_conflict() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE t (code TEXT NOT NULL UNIQUE);
+             INSERT INTO t (code) VALUES ('same');",
+        )
+        .unwrap();
+        let err = conn
+            .execute("INSERT INTO t (code) VALUES ('same')", [])
+            .unwrap_err();
+        assert!(matches!(AppError::from(err), AppError::Conflict(_)));
     }
 }

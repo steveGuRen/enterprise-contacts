@@ -142,6 +142,18 @@ http() {
   RESP=$(cat "$WORK_DIR/resp.json" 2>/dev/null)
 }
 
+# http_raw <方法> <路径> <令牌> <十六进制字节>
+# 用 printf 把十六进制转成原始请求体，专门测试非法 UTF-8 不能在鉴权前被框架拒绝。
+http_raw() {
+  local method=$1 path=$2 token=${3:-} hex=$4
+  local args=(-s -m 15 --noproxy '*' -o "$WORK_DIR/resp.json" -w '%{http_code}'
+              -X "$method" "$BASE$path" -H 'Content-Type: application/json'
+              --data-binary "@-")
+  [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+  HTTP_CODE=$(printf '%s' "$hex" | xxd -r -p | curl "${args[@]}") || HTTP_CODE=000
+  RESP=$(cat "$WORK_DIR/resp.json" 2>/dev/null)
+}
+
 # jget <python 表达式>：从最近一次响应 RESP 里取值，表达式中 d 表示响应 JSON
 jget() {
   python3 -c '

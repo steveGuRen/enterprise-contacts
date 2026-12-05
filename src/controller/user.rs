@@ -4,6 +4,7 @@ use crate::error::AppError;
 use crate::model::{audit, user};
 use crate::view;
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use rusqlite::TransactionBehavior;
@@ -22,15 +23,15 @@ pub struct CreateUserRequest {
 pub async fn create(
     State(pool): State<DbPool>,
     headers: HeaderMap,
-    body: String,
+    body: Bytes,
 ) -> Result<Json<Value>, AppError> {
     let mut conn = pool.get()?;
     let session = auth::current_user(&conn, &headers)?;
     let root_dept_id = crate::model::tenant::root_dept_id(&conn, session.tenant_id)?;
     auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
 
-    // 先鉴权，后解析请求体：未登录或无权限时，即使 JSON 非法也返回对应的 1001/1003
-    let req: CreateUserRequest = serde_json::from_str(&body)
+    // 先鉴权，后解析请求体。Bytes 不会在鉴权前做 UTF-8 校验。
+    let req: CreateUserRequest = serde_json::from_slice(&body)
         .map_err(|e| AppError::bad_request(&format!("请求体格式错误：{e}")))?;
     let username = req.username.trim();
     if username.is_empty() || req.password.is_empty() {
