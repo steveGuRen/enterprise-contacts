@@ -135,3 +135,41 @@ pub async fn update(
         "permission_codes": permission_codes,
     })))
 }
+
+/// DELETE /api/v1/roles/{id}：删除本租户角色。
+/// 内置 super_admin 不能删；权限行和授权行由数据库外键级联删除。
+pub async fn delete(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let role_id = role_id_from_uri(&original_uri)?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = role::find(&tx, session.tenant_id, role_id)?
+        .ok_or_else(|| AppError::not_found("角色不存在"))?;
+    if target.builtin {
+        return Err(AppError::conflict("内置角色 super_admin 不允许删除"));
+    }
+
+    let deleted = role::delete(&tx, session.tenant_id, role_id)?;
+    if deleted == 0 {
+        return Err(AppError::not_found("角色不存在"));
+    }
+    let detail = json!({ "name": target.name }).to_string();
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "role.delete",
+        &format!("role:{role_id}"),
+        &detail,
+    )?;
+    tx.commit()?;
+
+    Ok(view::ok(Value::Null))
+}

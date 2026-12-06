@@ -131,6 +131,15 @@ pub fn update_name(
     Ok(updated)
 }
 
+/// 删除本租户的角色。role_permission、role_grant 由外键 ON DELETE CASCADE 清理。
+pub fn delete(conn: &Connection, tenant_id: i64, role_id: i64) -> Result<usize, AppError> {
+    let deleted = conn.execute(
+        "DELETE FROM role WHERE id = ?1 AND tenant_id = ?2",
+        params![role_id, tenant_id],
+    )?;
+    Ok(deleted)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
