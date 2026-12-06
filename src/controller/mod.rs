@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod role;
 pub mod tenant;
 pub mod user;
 
@@ -18,6 +19,7 @@ pub fn router(pool: DbPool) -> Router {
         .route("/api/v1/tenants", routing::post(tenant::create))
         .route("/api/v1/users", routing::post(user::create))
         .route("/api/v1/users/{id}", routing::put(user::update))
+        .route("/api/v1/roles", routing::post(role::create))
         .route("/{*path}", routing::any(not_found))
         .with_state(pool)
 }

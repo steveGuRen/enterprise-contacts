@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod grant;
+pub mod role;
 pub mod tenant;
 pub mod user;
 
