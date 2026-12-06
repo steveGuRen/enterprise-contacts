@@ -20,6 +20,7 @@ pub fn router(pool: DbPool) -> Router {
         .route("/api/v1/users", routing::post(user::create))
         .route("/api/v1/users/{id}", routing::put(user::update))
         .route("/api/v1/roles", routing::post(role::create))
+        .route("/api/v1/roles/{id}", routing::put(role::update))
         .route("/{*path}", routing::any(not_found))
         .with_state(pool)
 }

@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// 校验权限码：不能为空、不能重复，并且必须已经存在于 permission 表。
 /// 返回按字典序排序后的权限码，数据库和响应中的顺序因此保持稳定。
@@ -72,6 +72,63 @@ pub fn replace_permissions(
         )?;
     }
     Ok(())
+}
+
+/// 角色基本信息。权限码由单独查询取得。
+#[derive(Debug, PartialEq, Eq)]
+pub struct Role {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub name: String,
+    pub builtin: bool,
+}
+
+/// 按 id + 租户查找角色。其他租户的角色按不存在处理。
+pub fn find(conn: &Connection, tenant_id: i64, role_id: i64) -> Result<Option<Role>, AppError> {
+    let role = conn
+        .query_row(
+            "SELECT id, tenant_id, name, builtin FROM role WHERE id = ?1 AND tenant_id = ?2",
+            params![role_id, tenant_id],
+            |r| {
+                Ok(Role {
+                    id: r.get(0)?,
+                    tenant_id: r.get(1)?,
+                    name: r.get(2)?,
+                    builtin: r.get::<_, i64>(3)? == 1,
+                })
+            },
+        )
+        .optional()?;
+    Ok(role)
+}
+
+/// 同租户内是否已有同名角色，exclude_id 用于修改时排除自己。
+pub fn name_exists(
+    conn: &Connection,
+    tenant_id: i64,
+    name: &str,
+    exclude_id: i64,
+) -> Result<bool, AppError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM role WHERE tenant_id = ?1 AND name = ?2 AND id <> ?3",
+        params![tenant_id, name, exclude_id],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// 修改角色名称。调用方负责内置角色、重名和事务检查。
+pub fn update_name(
+    conn: &Connection,
+    tenant_id: i64,
+    role_id: i64,
+    name: &str,
+) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE role SET name = ?3 WHERE id = ?1 AND tenant_id = ?2",
+        params![role_id, tenant_id, name],
+    )?;
+    Ok(updated)
 }
 
 #[cfg(test)]

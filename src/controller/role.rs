@@ -5,7 +5,7 @@ use crate::model::{audit, role, tenant};
 use crate::view;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
@@ -56,6 +56,82 @@ pub async fn create(
         "id": role_id,
         "name": name,
         "builtin": false,
+        "permission_codes": permission_codes,
+    })))
+}
+
+/// 修改角色的请求体。名称和权限码都按请求整体更新。
+#[derive(Deserialize)]
+pub struct UpdateRoleRequest {
+    pub name: String,
+    pub permission_codes: Vec<String>,
+}
+
+/// 从原始 URI 最后一段解析角色 id，避免 Path<String> 在鉴权前对非法 UTF-8 返回框架 400。
+fn role_id_from_uri(uri: &OriginalUri) -> Result<i64, AppError> {
+    let path_id = uri
+        .path()
+        .rsplit('/')
+        .next()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("角色 id 必须是整数"))?;
+    let decoded = percent_encoding::percent_decode_str(path_id)
+        .decode_utf8()
+        .map_err(|_| AppError::bad_request("角色 id 必须是整数"))?;
+    decoded
+        .parse()
+        .map_err(|_| AppError::bad_request("角色 id 必须是整数"))
+}
+
+/// PUT /api/v1/roles/{id}：修改本租户角色的名称和权限码集合。
+/// 内置 super_admin 不允许修改；需要根部门 perm:manage。
+pub async fn update(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let role_id = role_id_from_uri(&original_uri)?;
+    let req: UpdateRoleRequest = serde_json::from_slice(&body)
+        .map_err(|e| AppError::bad_request(&format!("请求体格式错误：{e}")))?;
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("name 不能为空"));
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = role::find(&tx, session.tenant_id, role_id)?
+        .ok_or_else(|| AppError::not_found("角色不存在"))?;
+    if target.builtin {
+        return Err(AppError::conflict("内置角色 super_admin 不允许修改"));
+    }
+    let permission_codes = role::normalize_permission_codes(&tx, &req.permission_codes)?;
+    if role::name_exists(&tx, session.tenant_id, name, role_id)? {
+        return Err(AppError::conflict(&format!("角色名 {name} 已存在")));
+    }
+
+    role::update_name(&tx, session.tenant_id, role_id, name)?;
+    role::replace_permissions(&tx, role_id, &permission_codes)?;
+    let detail = json!({ "name": name, "permission_codes": permission_codes }).to_string();
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "role.update",
+        &format!("role:{role_id}"),
+        &detail,
+    )?;
+    tx.commit()?;
+
+    Ok(view::ok(json!({
+        "id": role_id,
+        "name": name,
+        "builtin": target.builtin,
         "permission_codes": permission_codes,
     })))
 }
