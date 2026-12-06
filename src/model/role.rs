@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn validates_sorts_and_rejects_bad_codes() {
         let mut conn = ts::fresh_db();
-        let tenant_id = ts::create_tenant(&mut conn, "acme", "ACME");
+        ts::create_tenant(&mut conn, "acme", "ACME");
         let codes = vec!["perm:manage".to_string(), "contact:read".to_string()];
         let normalized = normalize_permission_codes(&conn, &codes).unwrap();
         assert_eq!(normalized, vec!["contact:read", "perm:manage"]);
