@@ -140,6 +140,34 @@ pub fn delete(conn: &Connection, tenant_id: i64, role_id: i64) -> Result<usize, 
     Ok(deleted)
 }
 
+/// 列出本租户全部角色，按 id 升序，保证列表顺序稳定。
+pub fn list(conn: &Connection, tenant_id: i64) -> Result<Vec<Role>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, tenant_id, name, builtin FROM role WHERE tenant_id = ?1 ORDER BY id",
+    )?;
+    let roles = stmt
+        .query_map(params![tenant_id], |r| {
+            Ok(Role {
+                id: r.get(0)?,
+                tenant_id: r.get(1)?,
+                name: r.get(2)?,
+                builtin: r.get::<_, i64>(3)? == 1,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(roles)
+}
+
+/// 查询一个角色的权限码，按字典序排序。
+pub fn permission_codes(conn: &Connection, role_id: i64) -> Result<Vec<String>, AppError> {
+    let mut stmt =
+        conn.prepare("SELECT code FROM role_permission WHERE role_id = ?1 ORDER BY code")?;
+    let codes = stmt
+        .query_map(params![role_id], |r| r.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(codes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

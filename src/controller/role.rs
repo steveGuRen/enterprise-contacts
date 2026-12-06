@@ -173,3 +173,24 @@ pub async fn delete(
 
     Ok(view::ok(Value::Null))
 }
+
+/// GET /api/v1/roles：列出当前租户的角色及其权限码，包含内置角色。
+pub async fn list(State(pool): State<DbPool>, headers: HeaderMap) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let roles = role::list(&conn, session.tenant_id)?;
+    let mut items = Vec::with_capacity(roles.len());
+    for role in roles {
+        let permission_codes = role::permission_codes(&conn, role.id)?;
+        items.push(json!({
+            "id": role.id,
+            "name": role.name,
+            "builtin": role.builtin,
+            "permission_codes": permission_codes,
+        }));
+    }
+    Ok(view::ok(json!({ "items": items })))
+}
