@@ -155,6 +155,18 @@ http_raw() {
   RESP=$(cat "$WORK_DIR/resp.json" 2>/dev/null)
 }
 
+# http_csv <方法> <路径> <令牌> <CSV 文件>
+# 以 text/csv 发送原始文件字节，响应仍写入 resp.json / RESP。
+http_csv() {
+  local method=$1 path=$2 token=${3:-} file=$4
+  local args=(-s -m 120 --noproxy '*' -o "$WORK_DIR/resp.json" -w '%{http_code}'
+              -X "$method" "$BASE$path" -H 'Content-Type: text/csv'
+              --data-binary "@$file")
+  [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+  HTTP_CODE=$(curl "${args[@]}") || HTTP_CODE=000
+  RESP=$(cat "$WORK_DIR/resp.json" 2>/dev/null)
+}
+
 # jget <python 表达式>：从最近一次响应 RESP 里取值，表达式中 d 表示响应 JSON
 jget() {
   python3 -c '

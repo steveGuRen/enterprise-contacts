@@ -29,6 +29,7 @@ pub fn router(pool: DbPool) -> Router {
             "/api/v1/depts/{id}/members",
             routing::get(employee::members),
         )
+        .route("/api/v1/employees/import", routing::post(employee::import))
         .route(
             "/api/v1/employees/{id}",
             routing::put(employee::update)

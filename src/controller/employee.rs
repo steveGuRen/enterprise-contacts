@@ -458,3 +458,140 @@ pub async fn list(
         "page_size": page_size,
     })))
 }
+
+const IMPORT_HEADER: [&str; 6] = ["emp_no", "name", "mobile", "email", "title", "dept_id"];
+
+/// 校验并转换一条 CSV 数据行。row_number 是包含表头的记录序号。
+fn import_input(
+    record: &csv::StringRecord,
+    departments: &std::collections::HashSet<i64>,
+    seen_emp_nos: &std::collections::HashSet<String>,
+) -> Result<employee::EmployeeInput, String> {
+    if record.len() != IMPORT_HEADER.len() {
+        return Err("每行必须恰好有 6 列".to_string());
+    }
+    let emp_no = record.get(0).unwrap_or_default().trim().to_string();
+    let name = record.get(1).unwrap_or_default().trim().to_string();
+    if emp_no.is_empty() || name.is_empty() {
+        return Err("emp_no、name 不能为空".to_string());
+    }
+    if seen_emp_nos.contains(&emp_no) {
+        return Err(format!("工号 {emp_no} 与数据库已有或本文件前面的行重复"));
+    }
+    let dept_text = record.get(5).unwrap_or_default().trim();
+    let dept_id = dept_text
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| "dept_id 必须是正整数".to_string())?;
+    if !departments.contains(&dept_id) {
+        return Err("部门不存在或不属于当前租户".to_string());
+    }
+    Ok(employee::EmployeeInput {
+        emp_no,
+        name,
+        mobile: record.get(2).unwrap_or_default().trim().to_string(),
+        email: record.get(3).unwrap_or_default().trim().to_string(),
+        title: record.get(4).unwrap_or_default().trim().to_string(),
+        dept_id,
+    })
+}
+
+/// POST /api/v1/employees/import：原始 UTF-8 CSV，首行固定 6 列表头。
+/// 表头/UTF-8/CSV 语法错误整请求 1000；数据行独立 savepoint，失败只回滚该行。
+pub async fn import(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "contact:export", root_dept_id)?;
+
+    // 鉴权通过后才解析 UTF-8/CSV，避免非法 body 抢先返回框架错误。
+    let text =
+        std::str::from_utf8(&body).map_err(|_| AppError::bad_request("CSV 必须是 UTF-8 编码"))?;
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(text.as_bytes());
+    let header = reader
+        .headers()
+        .map_err(|e| AppError::bad_request(&format!("CSV 表头解析失败：{e}")))?;
+    let actual = header.iter().collect::<Vec<_>>();
+    if actual != IMPORT_HEADER {
+        return Err(AppError::bad_request(
+            "CSV 表头必须为 emp_no,name,mobile,email,title,dept_id",
+        ));
+    }
+
+    let mut tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let departments = employee::department_ids(&tx, session.tenant_id)?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    let mut seen_emp_nos = employee::existing_emp_nos(&tx, session.tenant_id)?
+        .into_iter()
+        .collect::<std::collections::HashSet<_>>();
+    let mut total = 0i64;
+    let mut success = 0i64;
+    let mut errors = Vec::new();
+
+    for (index, record_result) in reader.records().enumerate() {
+        // 第一条数据行对应记录序号 2；引号内换行不会增加这个逻辑记录号。
+        let row_number = index as i64 + 2;
+        total += 1;
+        let record = match record_result {
+            Ok(record) => record,
+            Err(e) => {
+                errors.push(json!({"row": row_number, "reason": format!("CSV 记录解析失败：{e}")}));
+                continue;
+            }
+        };
+        let input = match import_input(&record, &departments, &seen_emp_nos) {
+            Ok(input) => input,
+            Err(reason) => {
+                errors.push(json!({"row": row_number, "reason": reason}));
+                continue;
+            }
+        };
+
+        // 每行一个 savepoint：插入失败只回滚当前行，此前成功行仍由外层事务保留。
+        let mut savepoint = tx.savepoint()?;
+        match employee::create(&savepoint, session.tenant_id, &input) {
+            Ok(_) => {
+                savepoint.commit()?;
+                seen_emp_nos.insert(input.emp_no.clone());
+                success += 1;
+            }
+            Err(error) => {
+                savepoint.rollback()?;
+                let reason = match error {
+                    AppError::Conflict(_) => "工号与已有员工重复".to_string(),
+                    AppError::Db(_) => "数据库约束错误，该行未导入".to_string(),
+                    other => return Err(other),
+                };
+                errors.push(json!({"row": row_number, "reason": reason}));
+            }
+        }
+    }
+
+    let failed = errors.len() as i64;
+    let detail = format!(r#"{{"total":{total},"success":{success},"failed":{failed}}}"#);
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "employee.import",
+        "employee:import",
+        &detail,
+    )?;
+    tx.commit()?;
+
+    Ok(view::ok(json!({
+        "total": total,
+        "success": success,
+        "failed": failed,
+        "errors": errors,
+    })))
+}

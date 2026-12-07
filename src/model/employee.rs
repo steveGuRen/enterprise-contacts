@@ -399,6 +399,28 @@ pub fn search(
     Ok(items)
 }
 
+/// 导入前批量读取本租户部门 id，避免每行都查一次数据库。
+pub fn department_ids(conn: &Connection, tenant_id: i64) -> Result<Vec<i64>, AppError> {
+    let mut stmt = conn.prepare("SELECT id FROM dept WHERE tenant_id = ?1")?;
+    let rows = stmt.query_map(params![tenant_id], |r| r.get(0))?;
+    let mut ids = Vec::new();
+    for row in rows {
+        ids.push(row?);
+    }
+    Ok(ids)
+}
+
+/// 读取当前租户全部工号，供导入在 Immediate 事务内做重复校验。
+pub fn existing_emp_nos(conn: &Connection, tenant_id: i64) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn.prepare("SELECT emp_no FROM employee WHERE tenant_id = ?1")?;
+    let rows = stmt.query_map(params![tenant_id], |r| r.get(0))?;
+    let mut numbers = Vec::new();
+    for row in rows {
+        numbers.push(row?);
+    }
+    Ok(numbers)
+}
+
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,
