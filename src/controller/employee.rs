@@ -391,3 +391,70 @@ pub async fn members(
         "page_size": page_size,
     })))
 }
+
+/// GET /api/v1/employees：搜索当前用户可见的在职员工。
+/// dept_id 是精确部门过滤；q 是姓名/全拼/缩写/工号前缀或手机后四位，各字段 OR。
+pub async fn list(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    if employee::permission_grant_count(&conn, session.tenant_id, session.user_id, "contact:read")?
+        == 0
+    {
+        return Err(AppError::forbidden("无权限：需要权限 contact:read"));
+    }
+
+    let query = raw_query_map(&original_uri)?;
+    let (page, page_size) = pagination(&query)?;
+    let q = query
+        .get("q")
+        .map(|value| value.trim().to_lowercase())
+        .unwrap_or_default();
+    let dept_id = match query.get("dept_id") {
+        Some(value) => {
+            let id = value
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| AppError::bad_request("dept_id 必须是正整数"))?;
+            // 显式部门过滤仍检查租户；同租户范围外则由可见 CTE 得到空结果。
+            employee::ensure_dept(&conn, session.tenant_id, id)?;
+            Some(id)
+        }
+        None => None,
+    };
+    let filter = employee::EmployeeFilter { q, dept_id };
+
+    let total = employee::count_search(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:read",
+        &filter,
+    )?;
+    let offset = (page - 1)
+        .checked_mul(page_size)
+        .ok_or_else(|| AppError::bad_request("page 过大"))?;
+    let rows = employee::search(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:read",
+        &filter,
+        page_size,
+        offset,
+    )?;
+    let items = rows
+        .iter()
+        .map(|(employee, dept_name)| employee_json(employee, dept_name))
+        .collect::<Vec<_>>();
+    Ok(view::ok(json!({
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+    })))
+}

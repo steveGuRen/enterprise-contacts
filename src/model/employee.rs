@@ -316,6 +316,89 @@ pub fn list_members(
     Ok(items)
 }
 
+/// 员工搜索条件。q 已 trim 并转小写；dept_id 若存在则精确匹配，不含子部门。
+#[derive(Debug, Clone, Default)]
+pub struct EmployeeFilter {
+    pub q: String,
+    pub dept_id: Option<i64>,
+}
+
+/// 搜索条件的公共部分：仅在职、可见部门，q 的各字段为 OR，dept_id 与 q 为 AND。
+/// 使用 substr 做字面前缀比较，不把 q 中的 %、_ 当作 SQL 通配符。
+const SEARCH_WHERE: &str = "
+WHERE e.tenant_id = ?1 AND e.status = 1
+  AND (?4 IS NULL OR e.dept_id = ?4)
+  AND (?5 = ''
+       OR substr(lower(e.name), 1, length(?5)) = ?5
+       OR substr(e.pinyin_full, 1, length(?5)) = ?5
+       OR substr(e.pinyin_abbr, 1, length(?5)) = ?5
+       OR substr(e.mobile, -4) = ?5
+       OR substr(lower(e.emp_no), 1, length(?5)) = ?5)";
+
+/// 统计搜索过滤后、分页前的可见在职员工数。
+pub fn count_search(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+    filter: &EmployeeFilter,
+) -> Result<i64, AppError> {
+    let sql = format!(
+        "{VISIBLE_DEPTS_CTE}
+         SELECT count(*)
+         FROM employee e
+         JOIN visible_dept v ON v.id = e.dept_id
+         {SEARCH_WHERE}"
+    );
+    let count = conn.query_row(
+        &sql,
+        params![tenant_id, user_id, code, filter.dept_id, filter.q],
+        |r| r.get(0),
+    )?;
+    Ok(count)
+}
+
+/// 搜索可见在职员工并按 id 升序分页，同时返回部门名。
+pub fn search(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+    filter: &EmployeeFilter,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<(Employee, String)>, AppError> {
+    let sql = format!(
+        "{VISIBLE_DEPTS_CTE}
+         SELECT e.id, e.tenant_id, e.emp_no, e.name, e.pinyin_full, e.pinyin_abbr,
+                e.mobile, e.email, e.title, e.dept_id, e.status, d.name
+         FROM employee e
+         JOIN dept d ON d.id = e.dept_id AND d.tenant_id = e.tenant_id
+         JOIN visible_dept v ON v.id = e.dept_id
+         {SEARCH_WHERE}
+         ORDER BY e.id
+         LIMIT ?6 OFFSET ?7"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        params![
+            tenant_id,
+            user_id,
+            code,
+            filter.dept_id,
+            filter.q,
+            limit,
+            offset
+        ],
+        |row| Ok((map_employee(row)?, row.get(11)?)),
+    )?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row?);
+    }
+    Ok(items)
+}
+
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,
