@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod auth;
 pub mod role;
 pub mod tenant;
@@ -17,6 +18,7 @@ pub fn router(pool: DbPool) -> Router {
         .route("/api/v1/auth/logout", routing::post(auth::logout))
         .route("/api/v1/auth/password", routing::put(auth::change_password))
         .route("/api/v1/tenants", routing::post(tenant::create))
+        .route("/api/v1/audit/logs", routing::get(audit::list))
         .route("/api/v1/users", routing::post(user::create))
         .route("/api/v1/users/{id}", routing::put(user::update))
         .route("/api/v1/roles", routing::post(role::create).get(role::list))
