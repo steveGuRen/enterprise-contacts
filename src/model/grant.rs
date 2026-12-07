@@ -118,9 +118,9 @@ const GRANT_SELECT: &str = "
     SELECT g.id, g.user_id, u.username, g.role_id, r.name,
            g.dept_id, d.name, g.scope, g.created_by, g.created_at
     FROM role_grant g
-    JOIN user u ON u.id = g.user_id
-    JOIN role r ON r.id = g.role_id
-    JOIN dept d ON d.id = g.dept_id";
+    JOIN user u ON u.id = g.user_id AND u.tenant_id = g.tenant_id
+    JOIN role r ON r.id = g.role_id AND r.tenant_id = g.tenant_id
+    JOIN dept d ON d.id = g.dept_id AND d.tenant_id = g.tenant_id";
 
 fn map_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrantView> {
     Ok(GrantView {

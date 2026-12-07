@@ -20,16 +20,23 @@ pub struct CreateGrantRequest {
     pub scope: i64,
 }
 
-/// 从原始 URI 取查询参数；解析发生在鉴权之后。
-fn query_value(uri: &OriginalUri, key: &str) -> Option<String> {
-    let query = uri.path_and_query()?.query()?;
-    form_urlencoded::parse(query.as_bytes())
-        .find(|(k, _)| k == key)
-        .map(|(_, v)| v.into_owned())
+/// 从原始 URI 取查询参数；解析发生在鉴权之后。同名参数最多出现一次，避免歧义。
+fn query_value(uri: &OriginalUri, key: &str) -> Result<Option<String>, AppError> {
+    let Some(query) = uri.path_and_query().and_then(|q| q.query()) else {
+        return Ok(None);
+    };
+    let mut values = form_urlencoded::parse(query.as_bytes())
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.into_owned());
+    let value = values.next();
+    if values.next().is_some() {
+        return Err(AppError::bad_request(&format!("{key} 只能出现一次")));
+    }
+    Ok(value)
 }
 
 fn optional_i64(uri: &OriginalUri, key: &str) -> Result<Option<i64>, AppError> {
-    query_value(uri, key)
+    query_value(uri, key)?
         .map(|value| {
             value
                 .parse::<i64>()
@@ -216,7 +223,7 @@ pub async fn who_can(
     let session = auth::current_user(&conn, &headers)?;
     require_root_manage(&conn, &session)?;
     let dept_id = required_i64(&uri, "dept_id")?;
-    let code = query_value(&uri, "code")
+    let code = query_value(&uri, "code")?
         .filter(|c| !c.trim().is_empty())
         .ok_or_else(|| AppError::bad_request("缺少参数 code"))?;
 
