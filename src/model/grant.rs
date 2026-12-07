@@ -435,6 +435,59 @@ mod tests {
     }
 
     #[test]
+    fn effective_permissions_expand_scope_and_merge_without_duplicates() {
+        let f = setup();
+        f.conn
+            .execute(
+                "INSERT INTO role_permission (role_id, code) VALUES (?1, 'audit:read')",
+                params![f.viewer_role],
+            )
+            .unwrap();
+
+        // u1：D 的 scope=2 与 backend 的 scope=1 重叠，再对 marketing 单独授权。
+        grant(&f.conn, f.a, f.u1, f.viewer_role, f.dev, 2);
+        grant(&f.conn, f.a, f.u1, f.viewer_role, f.backend, 1);
+        grant(&f.conn, f.a, f.u1, f.viewer_role, f.marketing, 1);
+        let expected = vec![
+            ("audit:read".to_string(), f.dev),
+            ("audit:read".to_string(), f.backend),
+            ("audit:read".to_string(), f.marketing),
+            ("contact:read".to_string(), f.dev),
+            ("contact:read".to_string(), f.backend),
+            ("contact:read".to_string(), f.marketing),
+        ];
+        assert_eq!(
+            effective_permissions(&f.conn, f.a, f.u1).unwrap(),
+            expected,
+            "重叠授权和多权限码只展开一次，不包含 root"
+        );
+        assert!(
+            effective_permissions(&f.conn, f.b, f.u1)
+                .unwrap()
+                .is_empty(),
+            "租户条件不能忽略"
+        );
+
+        // u2 尚无授权；root 的 scope=2 应展开到组织树中的每个部门。
+        assert!(
+            effective_permissions(&f.conn, f.a, f.u2)
+                .unwrap()
+                .is_empty()
+        );
+        grant(&f.conn, f.a, f.u2, f.viewer_role, f.root_a, 2);
+        let all_depts = vec![f.root_a, f.dev, f.backend, f.marketing];
+        let actual = effective_permissions(&f.conn, f.a, f.u2).unwrap();
+        for code in ["audit:read", "contact:read"] {
+            let depts = actual
+                .iter()
+                .filter(|(c, _)| c == code)
+                .map(|(_, d)| *d)
+                .collect::<Vec<_>>();
+            assert_eq!(depts, all_depts, "{code} 应覆盖根部门的整棵树");
+        }
+    }
+
+    #[test]
     fn permission_is_limited_to_the_user_the_role_and_the_tenant() {
         let f = setup();
         grant(&f.conn, f.a, f.u1, f.viewer_role, f.dev, 2);
