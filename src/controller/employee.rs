@@ -6,7 +6,9 @@ use crate::view;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
-use axum::http::HeaderMap;
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue};
+use axum::response::{IntoResponse, Response};
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -601,4 +603,55 @@ pub async fn import(
         "failed": failed,
         "errors": errors,
     })))
+}
+
+/// GET /api/v1/employees/export：按 contact:export 的授权范围导出全部在职员工。
+/// 不分页、不写审计；CSV 无 BOM，列与导入模板一致，按 id 升序。
+pub async fn export(State(pool): State<DbPool>, headers: HeaderMap) -> Result<Response, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    if employee::permission_grant_count(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:export",
+    )? == 0
+    {
+        return Err(AppError::forbidden("无权限：需要权限 contact:export"));
+    }
+    let employees =
+        employee::export_visible(&conn, session.tenant_id, session.user_id, "contact:export")?;
+
+    let mut writer = csv::WriterBuilder::new()
+        .has_headers(false)
+        .from_writer(Vec::new());
+    writer
+        .write_record(IMPORT_HEADER)
+        .map_err(|e| AppError::internal(format!("生成 CSV 表头失败：{e}")))?;
+    for employee in employees {
+        writer
+            .write_record([
+                employee.emp_no,
+                employee.name,
+                employee.mobile,
+                employee.email,
+                employee.title,
+                employee.dept_id.to_string(),
+            ])
+            .map_err(|e| AppError::internal(format!("生成 CSV 行失败：{e}")))?;
+    }
+    let body = writer
+        .into_inner()
+        .map_err(|e| AppError::internal(format!("读取 CSV 内容失败：{e}")))?;
+
+    let mut response = body.into_response();
+    response.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/csv; charset=utf-8"),
+    );
+    response.headers_mut().insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"employees.csv\""),
+    );
+    Ok(response)
 }

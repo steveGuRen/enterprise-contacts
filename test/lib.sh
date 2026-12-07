@@ -167,6 +167,16 @@ http_csv() {
   RESP=$(cat "$WORK_DIR/resp.json" 2>/dev/null)
 }
 
+# http_download <路径> <令牌> <输出文件>：保存原始响应体，响应头存入 WORK_DIR/headers。
+http_download() {
+  local path=$1 token=${2:-} out=$3
+  local args=(-s -m 120 --noproxy '*' -D "$WORK_DIR/headers.txt" -o "$out"
+              -w '%{http_code}' "$BASE$path")
+  [ -n "$token" ] && args+=(-H "Authorization: Bearer $token")
+  HTTP_CODE=$(curl "${args[@]}") || HTTP_CODE=000
+  RESP=$(cat "$out" 2>/dev/null)
+}
+
 # jget <python 表达式>：从最近一次响应 RESP 里取值，表达式中 d 表示响应 JSON
 jget() {
   python3 -c '

@@ -421,6 +421,31 @@ pub fn existing_emp_nos(conn: &Connection, tenant_id: i64) -> Result<Vec<String>
     Ok(numbers)
 }
 
+/// 不分页导出指定权限可见的全部在职员工，按 id 升序保证稳定输出。
+pub fn export_visible(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+) -> Result<Vec<Employee>, AppError> {
+    let sql = format!(
+        "{VISIBLE_DEPTS_CTE}
+         SELECT e.id, e.tenant_id, e.emp_no, e.name, e.pinyin_full, e.pinyin_abbr,
+                e.mobile, e.email, e.title, e.dept_id, e.status
+         FROM employee e
+         JOIN visible_dept v ON v.id = e.dept_id
+         WHERE e.tenant_id = ?1 AND e.status = 1
+         ORDER BY e.id"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![tenant_id, user_id, code], map_employee)?;
+    let mut employees = Vec::new();
+    for row in rows {
+        employees.push(row?);
+    }
+    Ok(employees)
+}
+
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,
