@@ -91,7 +91,6 @@ pub fn create(conn: &Connection, tenant_id: i64, input: &EmployeeInput) -> Resul
 }
 
 /// 按 id + 租户读取员工基础行；其他租户和不存在均返回 None。
-#[allow(dead_code)] // 节点 24–26 起由更新、删除和详情复用
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Employee {
     pub id: i64,
@@ -107,7 +106,6 @@ pub struct Employee {
     pub status: i64,
 }
 
-#[allow(dead_code)] // 节点 24–26 起复用
 pub fn find(
     conn: &Connection,
     tenant_id: i64,
@@ -123,6 +121,43 @@ pub fn find(
         )
         .optional()?;
     Ok(employee)
+}
+
+/// 局部更新员工资料；pinyin_* 已由调用方按最终姓名计算。
+/// 返回更新行数，调用方负责目标存在性、部门与工号校验以及审计事务。
+#[allow(clippy::too_many_arguments)]
+pub fn update_profile(
+    conn: &Connection,
+    tenant_id: i64,
+    employee_id: i64,
+    emp_no: &str,
+    name: &str,
+    pinyin_full: &str,
+    pinyin_abbr: &str,
+    mobile: &str,
+    email: &str,
+    title: &str,
+    dept_id: i64,
+) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE employee SET emp_no = ?3, name = ?4, pinyin_full = ?5, pinyin_abbr = ?6,
+             mobile = ?7, email = ?8, title = ?9, dept_id = ?10,
+             updated_at = datetime('now')
+         WHERE id = ?1 AND tenant_id = ?2",
+        params![
+            employee_id,
+            tenant_id,
+            emp_no,
+            name,
+            pinyin_full,
+            pinyin_abbr,
+            mobile,
+            email,
+            title,
+            dept_id,
+        ],
+    )?;
+    Ok(updated)
 }
 
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {

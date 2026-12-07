@@ -30,7 +30,7 @@ fn optional_text(value: Option<String>) -> String {
 }
 
 /// 从原始 URI 指定位置解析整数 id，避免 Path<String> 在鉴权前做 UTF-8 校验。
-#[allow(dead_code)] // 节点 24–27 起由路径接口复用
+#[allow(dead_code)] // 节点 25–27 起继续复用
 pub fn path_id(uri: &OriginalUri, position_from_end: usize, label: &str) -> Result<i64, AppError> {
     let segment = uri
         .path()
@@ -92,6 +92,115 @@ pub async fn create(
         "employee.create",
         &format!("employee:{employee_id}"),
         "{}",
+    )?;
+    tx.commit()?;
+
+    Ok(view::ok(json!({ "id": employee_id })))
+}
+
+/// 更新员工请求。所有字段可选，但至少提供一项；未提供的字段保留原值。
+#[derive(Deserialize)]
+pub struct UpdateEmployeeRequest {
+    pub emp_no: Option<String>,
+    pub name: Option<String>,
+    pub mobile: Option<String>,
+    pub email: Option<String>,
+    pub title: Option<String>,
+    pub dept_id: Option<i64>,
+}
+
+/// PUT /api/v1/employees/{id}：局部更新本租户员工资料。
+pub async fn update(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let employee_id = path_id(&original_uri, 0, "员工")?;
+    let req: UpdateEmployeeRequest = serde_json::from_slice(&body)
+        .map_err(|e| AppError::bad_request(&format!("请求体格式错误：{e}")))?;
+    if req.emp_no.is_none()
+        && req.name.is_none()
+        && req.mobile.is_none()
+        && req.email.is_none()
+        && req.title.is_none()
+        && req.dept_id.is_none()
+    {
+        return Err(AppError::bad_request("至少提供一个待更新字段"));
+    }
+    if req.emp_no.as_deref().is_some_and(|v| v.trim().is_empty())
+        || req.name.as_deref().is_some_and(|v| v.trim().is_empty())
+    {
+        return Err(AppError::bad_request("emp_no、name 不能为空"));
+    }
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = employee::find(&tx, session.tenant_id, employee_id)?
+        .ok_or_else(|| AppError::not_found("员工不存在"))?;
+
+    let emp_no = req
+        .emp_no
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&target.emp_no);
+    let name = req.name.as_deref().map(str::trim).unwrap_or(&target.name);
+    let mobile = req
+        .mobile
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or(&target.mobile);
+    let email = req.email.as_deref().map(str::trim).unwrap_or(&target.email);
+    let title = req.title.as_deref().map(str::trim).unwrap_or(&target.title);
+    let dept_id = req.dept_id.unwrap_or(target.dept_id);
+
+    employee::ensure_dept(&tx, session.tenant_id, dept_id)?;
+    if employee::emp_no_exists(&tx, session.tenant_id, emp_no, Some(employee_id))? {
+        return Err(AppError::conflict(&format!("工号 {emp_no} 已存在")));
+    }
+    let (pinyin_full, pinyin_abbr) = employee::pinyin_fields(name);
+    let updated = employee::update_profile(
+        &tx,
+        session.tenant_id,
+        employee_id,
+        emp_no,
+        name,
+        &pinyin_full,
+        &pinyin_abbr,
+        mobile,
+        email,
+        title,
+        dept_id,
+    )?;
+    if updated == 0 {
+        return Err(AppError::not_found("员工不存在"));
+    }
+
+    let mut changes = Vec::new();
+    for (provided, field) in [
+        (req.emp_no.is_some(), "emp_no"),
+        (req.name.is_some(), "name"),
+        (req.mobile.is_some(), "mobile"),
+        (req.email.is_some(), "email"),
+        (req.title.is_some(), "title"),
+        (req.dept_id.is_some(), "dept_id"),
+    ] {
+        if provided {
+            changes.push(field);
+        }
+    }
+    let detail = json!({ "changes": changes }).to_string();
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "employee.update",
+        &format!("employee:{employee_id}"),
+        &detail,
     )?;
     tx.commit()?;
 
