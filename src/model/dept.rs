@@ -119,6 +119,50 @@ pub fn employee_exists(
     Ok(count > 0)
 }
 
+/// 是否还有直接下级部门。
+pub fn has_children(conn: &Connection, tenant_id: i64, dept_id: i64) -> Result<bool, AppError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM dept WHERE tenant_id = ?1 AND parent_id = ?2",
+        params![tenant_id, dept_id],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// 是否有员工引用该部门。active_only=true 时只统计在职员工。
+pub fn has_employees(
+    conn: &Connection,
+    tenant_id: i64,
+    dept_id: i64,
+    active_only: bool,
+) -> Result<bool, AppError> {
+    let active_flag = i64::from(active_only);
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM employee
+         WHERE tenant_id = ?1 AND dept_id = ?2 AND (?3 = 0 OR status = 1)",
+        params![tenant_id, dept_id, active_flag],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// 物理删除部门；role_grant 由外键级联清理。
+/// 若仍有其他外键引用（例如历史员工），把 SQLite 外键约束冲突明确转为 1009。
+pub fn delete(conn: &Connection, tenant_id: i64, dept_id: i64) -> Result<usize, AppError> {
+    conn.execute(
+        "DELETE FROM dept WHERE id = ?1 AND tenant_id = ?2",
+        params![dept_id, tenant_id],
+    )
+    .map_err(|e| match e {
+        rusqlite::Error::SqliteFailure(ref err, _)
+            if err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY =>
+        {
+            AppError::conflict("部门仍被其他数据引用，不能删除")
+        }
+        other => AppError::from(other),
+    })
+}
+
 /// 按部门对象更新基本资料，不修改 parent_id；调用方负责唯一性、负责人和权限检查。
 pub fn update(conn: &Connection, dept: &Dept) -> Result<usize, AppError> {
     let changed = conn.execute(

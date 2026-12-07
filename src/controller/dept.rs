@@ -184,3 +184,59 @@ pub async fn update(
         .ok_or_else(|| AppError::internal("部门更新后查询失败".to_string()))?;
     Ok(view::ok(dept_json(&updated)))
 }
+
+/// DELETE /api/v1/depts/{id}：删除无子部门、无在职员工的非根部门。
+/// 成功时部门授权由数据库级联清理；管理操作要求根部门 perm:manage。
+pub async fn delete(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let raw_id = original_uri
+        .path()
+        .rsplit('/')
+        .next()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("部门 id 必须是整数"))?;
+    let dept_id = dept_id_from_segment(raw_id)?;
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = dept::find(&tx, session.tenant_id, dept_id)?
+        .ok_or_else(|| AppError::not_found("部门不存在"))?;
+    if target.parent_id.is_none() {
+        return Err(AppError::conflict("租户根部门不能删除"));
+    }
+    if dept::has_children(&tx, session.tenant_id, dept_id)? {
+        return Err(AppError::conflict("部门仍有下级部门，不能删除"));
+    }
+    if dept::has_employees(&tx, session.tenant_id, dept_id, true)? {
+        return Err(AppError::conflict("部门仍有在职员工，不能删除"));
+    }
+
+    let deleted = dept::delete(&tx, session.tenant_id, dept_id)?;
+    if deleted == 0 {
+        return Err(AppError::not_found("部门不存在"));
+    }
+    let detail = json!({
+        "name": target.name,
+        "code": target.code,
+        "parent_id": target.parent_id,
+    })
+    .to_string();
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "dept.delete",
+        &format!("dept:{dept_id}"),
+        &detail,
+    )?;
+    tx.commit()?;
+
+    Ok(view::ok(Value::Null))
+}
