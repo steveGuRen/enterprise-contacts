@@ -1,0 +1,187 @@
+use crate::error::AppError;
+use pinyin::ToPinyin;
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// 新增或导入员工时由调用方提供的字段。拼音由姓名统一生成，不信任外部输入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmployeeInput {
+    pub emp_no: String,
+    pub name: String,
+    pub mobile: String,
+    pub email: String,
+    pub title: String,
+    pub dept_id: i64,
+}
+
+/// 生成检索用拼音。汉字取全拼和首字母；ASCII 字母、数字转小写保留；
+/// 空格、标点及其他没有拼音的字符跳过。
+pub fn pinyin_fields(name: &str) -> (String, String) {
+    let mut full = String::new();
+    let mut abbr = String::new();
+    for ch in name.chars() {
+        if let Some(pinyin) = ch.to_pinyin() {
+            let plain = pinyin.plain();
+            full.push_str(plain);
+            abbr.push_str(pinyin.first_letter());
+        } else if ch.is_ascii_alphanumeric() {
+            full.push(ch.to_ascii_lowercase());
+            abbr.push(ch.to_ascii_lowercase());
+        }
+    }
+    (full, abbr)
+}
+
+/// 部门必须存在且属于当前租户；不存在和跨租户统一返回 1004。
+pub fn ensure_dept(conn: &Connection, tenant_id: i64, dept_id: i64) -> Result<(), AppError> {
+    let exists: i64 = conn.query_row(
+        "SELECT count(*) FROM dept WHERE id = ?1 AND tenant_id = ?2",
+        params![dept_id, tenant_id],
+        |r| r.get(0),
+    )?;
+    if exists == 0 {
+        return Err(AppError::not_found("部门不存在或不属于当前租户"));
+    }
+    Ok(())
+}
+
+/// 同租户工号是否已被其他员工使用。exclude_id 在更新时排除自身，创建时传 None。
+pub fn emp_no_exists(
+    conn: &Connection,
+    tenant_id: i64,
+    emp_no: &str,
+    exclude_id: Option<i64>,
+) -> Result<bool, AppError> {
+    let count: i64 = match exclude_id {
+        Some(id) => conn.query_row(
+            "SELECT count(*) FROM employee
+             WHERE tenant_id = ?1 AND emp_no = ?2 AND id <> ?3",
+            params![tenant_id, emp_no, id],
+            |r| r.get(0),
+        )?,
+        None => conn.query_row(
+            "SELECT count(*) FROM employee WHERE tenant_id = ?1 AND emp_no = ?2",
+            params![tenant_id, emp_no],
+            |r| r.get(0),
+        )?,
+    };
+    Ok(count > 0)
+}
+
+/// 在当前租户插入在职员工，返回新员工 id。调用方负责事务和审计。
+pub fn create(conn: &Connection, tenant_id: i64, input: &EmployeeInput) -> Result<i64, AppError> {
+    let (pinyin_full, pinyin_abbr) = pinyin_fields(&input.name);
+    conn.execute(
+        "INSERT INTO employee
+         (tenant_id, emp_no, name, pinyin_full, pinyin_abbr,
+          mobile, email, title, dept_id, status)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
+        params![
+            tenant_id,
+            input.emp_no,
+            input.name,
+            pinyin_full,
+            pinyin_abbr,
+            input.mobile,
+            input.email,
+            input.title,
+            input.dept_id,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// 按 id + 租户读取员工基础行；其他租户和不存在均返回 None。
+#[allow(dead_code)] // 节点 24–26 起由更新、删除和详情复用
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Employee {
+    pub id: i64,
+    pub tenant_id: i64,
+    pub emp_no: String,
+    pub name: String,
+    pub pinyin_full: String,
+    pub pinyin_abbr: String,
+    pub mobile: String,
+    pub email: String,
+    pub title: String,
+    pub dept_id: i64,
+    pub status: i64,
+}
+
+#[allow(dead_code)] // 节点 24–26 起复用
+pub fn find(
+    conn: &Connection,
+    tenant_id: i64,
+    employee_id: i64,
+) -> Result<Option<Employee>, AppError> {
+    let employee = conn
+        .query_row(
+            "SELECT id, tenant_id, emp_no, name, pinyin_full, pinyin_abbr,
+                    mobile, email, title, dept_id, status
+             FROM employee WHERE id = ?1 AND tenant_id = ?2",
+            params![employee_id, tenant_id],
+            map_employee,
+        )
+        .optional()?;
+    Ok(employee)
+}
+
+pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
+    Ok(Employee {
+        id: row.get(0)?,
+        tenant_id: row.get(1)?,
+        emp_no: row.get(2)?,
+        name: row.get(3)?,
+        pinyin_full: row.get(4)?,
+        pinyin_abbr: row.get(5)?,
+        mobile: row.get(6)?,
+        email: row.get(7)?,
+        title: row.get(8)?,
+        dept_id: row.get(9)?,
+        status: row.get(10)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::test_support as ts;
+
+    #[test]
+    fn generates_full_and_initial_pinyin_and_keeps_ascii() {
+        assert_eq!(pinyin_fields("张三"), ("zhangsan".into(), "zs".into()));
+        assert_eq!(
+            pinyin_fields("  Alice-123 "),
+            ("alice123".into(), "alice123".into())
+        );
+        assert_eq!(pinyin_fields("欧阳娜"), ("ouyangna".into(), "oyn".into()));
+    }
+
+    #[test]
+    fn creates_employee_only_in_given_tenant() {
+        let mut conn = ts::fresh_db();
+        let a = ts::create_tenant(&mut conn, "a", "甲");
+        let b = ts::create_tenant(&mut conn, "b", "乙");
+        let root_a = crate::model::tenant::root_dept_id(&conn, a).unwrap();
+        let root_b = crate::model::tenant::root_dept_id(&conn, b).unwrap();
+        let input = EmployeeInput {
+            emp_no: "E001".into(),
+            name: "张三".into(),
+            mobile: "13800000000".into(),
+            email: "".into(),
+            title: "工程师".into(),
+            dept_id: root_a,
+        };
+
+        ensure_dept(&conn, a, root_a).unwrap();
+        assert!(matches!(
+            ensure_dept(&conn, a, root_b),
+            Err(AppError::NotFound(_))
+        ));
+        let id = create(&conn, a, &input).unwrap();
+        assert_eq!(find(&conn, a, id).unwrap().unwrap().pinyin_full, "zhangsan");
+        assert!(find(&conn, b, id).unwrap().is_none());
+        assert!(emp_no_exists(&conn, a, "E001", None).unwrap());
+        assert!(!emp_no_exists(&conn, b, "E001", None).unwrap());
+        assert!(!emp_no_exists(&conn, a, "E001", Some(id)).unwrap());
+    }
+}

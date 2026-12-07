@@ -6,8 +6,10 @@ edition = "2024"
 [dependencies]
 argon2 = "0.6.0"
 axum = "0.8.9"
+csv = "1"
 getrandom = "0.4.3"
 percent-encoding = "2.3"
+pinyin = { version = "0.11", features = ["plain"] }
 r2d2 = "0.8.10"
 r2d2_sqlite = "0.38.0"
 rusqlite = { version = "0.43.0", features = ["bundled", "trace"] }
