@@ -10,6 +10,66 @@ use axum::http::HeaderMap;
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// 从 OriginalUri 的原始 query 解析表单参数，在鉴权后调用。
+/// 非法 percent-encoding 或非 UTF-8 键值统一按参数错误处理，不让框架提前返回 400。
+pub fn raw_query_map(uri: &OriginalUri) -> Result<HashMap<String, String>, AppError> {
+    let Some(query) = uri.query() else {
+        return Ok(HashMap::new());
+    };
+    let mut result = HashMap::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_encoding::percent_decode_str(raw_key)
+            .decode_utf8()
+            .map_err(|_| AppError::bad_request("查询参数编码不合法"))?;
+        let raw_value = raw_value.replace('+', " ");
+        let value = percent_encoding::percent_decode_str(&raw_value)
+            .decode_utf8()
+            .map_err(|_| AppError::bad_request("查询参数编码不合法"))?;
+        result.insert(key.into_owned(), value.into_owned());
+    }
+    Ok(result)
+}
+
+/// 分页参数：默认 1/20，page_size 最大 100；非整数、0、负数均为 1000。
+pub fn pagination(query: &HashMap<String, String>) -> Result<(i64, i64), AppError> {
+    let page = match query.get("page") {
+        Some(value) => value
+            .parse::<i64>()
+            .ok()
+            .filter(|v| *v >= 1)
+            .ok_or_else(|| AppError::bad_request("page 必须是正整数"))?,
+        None => 1,
+    };
+    let page_size = match query.get("page_size") {
+        Some(value) => value
+            .parse::<i64>()
+            .ok()
+            .filter(|v| (1..=100).contains(v))
+            .ok_or_else(|| AppError::bad_request("page_size 必须是 1–100 的整数"))?,
+        None => 20,
+    };
+    Ok((page, page_size))
+}
+
+/// 员工/成员列表统一的员工 JSON，不含时间戳和 tenant_id。
+pub fn employee_json(employee: &employee::Employee, dept_name: &str) -> Value {
+    json!({
+        "id": employee.id,
+        "emp_no": employee.emp_no,
+        "name": employee.name,
+        "pinyin_full": employee.pinyin_full,
+        "pinyin_abbr": employee.pinyin_abbr,
+        "mobile": employee.mobile,
+        "email": employee.email,
+        "title": employee.title,
+        "dept_id": employee.dept_id,
+        "dept_name": dept_name,
+        "status": employee.status,
+    })
+}
 
 /// 创建员工请求。tenant_id 即使出现也忽略；可选文本缺省为空字符串。
 #[derive(Deserialize)]
@@ -30,7 +90,6 @@ fn optional_text(value: Option<String>) -> String {
 }
 
 /// 从原始 URI 指定位置解析整数 id，避免 Path<String> 在鉴权前做 UTF-8 校验。
-#[allow(dead_code)] // 节点 27 起用于部门成员路径
 pub fn path_id(uri: &OriginalUri, position_from_end: usize, label: &str) -> Result<i64, AppError> {
     let segment = uri
         .path()
@@ -270,17 +329,65 @@ pub async fn get(
         employee_id,
     )?
     .ok_or_else(|| AppError::not_found("员工不存在或不在可见范围"))?;
+    Ok(view::ok(employee_json(&employee, &dept_name)))
+}
+
+/// GET /api/v1/depts/{id}/members：直接挂载于本部门的在职可见员工，分页按 id 升序。
+/// 部门不存在、跨租户或同租户但不可见均返回 1004；完全没有 contact:read 返回 1003。
+pub async fn members(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    if employee::permission_grant_count(&conn, session.tenant_id, session.user_id, "contact:read")?
+        == 0
+    {
+        return Err(AppError::forbidden("无权限：需要权限 contact:read"));
+    }
+    // /api/v1/depts/{id}/members 最后一段是 members，id 在倒数第二段。
+    let dept_id = path_id(&original_uri, 1, "部门")?;
+    let query = raw_query_map(&original_uri)?;
+    let (page, page_size) = pagination(&query)?;
+
+    employee::ensure_dept(&conn, session.tenant_id, dept_id)?;
+    if !employee::dept_visible(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:read",
+        dept_id,
+    )? {
+        return Err(AppError::not_found("部门不存在或不在可见范围"));
+    }
+    let total = employee::count_members(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:read",
+        dept_id,
+    )?;
+    let offset = (page - 1)
+        .checked_mul(page_size)
+        .ok_or_else(|| AppError::bad_request("page 过大"))?;
+    let rows = employee::list_members(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:read",
+        dept_id,
+        page_size,
+        offset,
+    )?;
+    let items = rows
+        .iter()
+        .map(|(employee, dept_name)| employee_json(employee, dept_name))
+        .collect::<Vec<_>>();
     Ok(view::ok(json!({
-        "id": employee.id,
-        "emp_no": employee.emp_no,
-        "name": employee.name,
-        "pinyin_full": employee.pinyin_full,
-        "pinyin_abbr": employee.pinyin_abbr,
-        "mobile": employee.mobile,
-        "email": employee.email,
-        "title": employee.title,
-        "dept_id": employee.dept_id,
-        "dept_name": dept_name,
-        "status": employee.status,
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
     })))
 }

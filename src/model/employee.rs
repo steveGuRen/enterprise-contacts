@@ -244,6 +244,78 @@ pub fn find_visible_with_dept(
     Ok(result)
 }
 
+/// 部门是否在指定权限的可见集合内；调用方应先用 ensure_dept 限定本租户，
+/// 从而把跨租户和范围外统一成 1004。
+pub fn dept_visible(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+    dept_id: i64,
+) -> Result<bool, AppError> {
+    let sql = format!("{VISIBLE_DEPTS_CTE} SELECT 1 FROM visible_dept WHERE id = ?4 LIMIT 1");
+    let found: Option<i64> = conn
+        .query_row(&sql, params![tenant_id, user_id, code, dept_id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// 统计某部门直接挂载的在职可见员工，不含子部门。
+pub fn count_members(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+    dept_id: i64,
+) -> Result<i64, AppError> {
+    let sql = format!(
+        "{VISIBLE_DEPTS_CTE}
+         SELECT count(*)
+         FROM employee e
+         JOIN visible_dept v ON v.id = e.dept_id
+         WHERE e.tenant_id = ?1 AND e.dept_id = ?4 AND e.status = 1"
+    );
+    let count = conn.query_row(&sql, params![tenant_id, user_id, code, dept_id], |r| {
+        r.get(0)
+    })?;
+    Ok(count)
+}
+
+/// 分页列出某部门直接挂载的在职可见员工，按 e.id 升序保证稳定顺序。
+pub fn list_members(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+    dept_id: i64,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<(Employee, String)>, AppError> {
+    let sql = format!(
+        "{VISIBLE_DEPTS_CTE}
+         SELECT e.id, e.tenant_id, e.emp_no, e.name, e.pinyin_full, e.pinyin_abbr,
+                e.mobile, e.email, e.title, e.dept_id, e.status, d.name
+         FROM employee e
+         JOIN dept d ON d.id = e.dept_id AND d.tenant_id = e.tenant_id
+         JOIN visible_dept v ON v.id = e.dept_id
+         WHERE e.tenant_id = ?1 AND e.dept_id = ?4 AND e.status = 1
+         ORDER BY e.id
+         LIMIT ?5 OFFSET ?6"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(
+        params![tenant_id, user_id, code, dept_id, limit, offset],
+        |row| Ok((map_employee(row)?, row.get(11)?)),
+    )?;
+    let mut items = Vec::new();
+    for row in rows {
+        items.push(row?);
+    }
+    Ok(items)
+}
+
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,
