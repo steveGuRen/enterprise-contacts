@@ -52,7 +52,7 @@ IMPORTER_ID=$(jget 'd.get("data").get("id")')
 http POST "$USERS_URL" "$ADMIN_TOKEN" "{\"username\":\"nobody\",\"password\":\"$USER_PW\"}"
 NOBODY_ID=$(jget 'd.get("data").get("id")')
 db_exec "INSERT INTO role_grant (tenant_id,user_id,role_id,dept_id,scope,created_by)
-         VALUES (1,$IMPORTER_ID,$IMPORT_ROLE,$ROOT,2,$ADMIN_ID)"
+         VALUES (1,$IMPORTER_ID,$IMPORT_ROLE,$DEV,1,$ADMIN_ID)"
 login default importer "$USER_PW"; IMPORTER_TOKEN=$LOGIN_TOKEN
 login default nobody "$USER_PW"; NOBODY_TOKEN=$LOGIN_TOKEN
 login acme admin "$ACME_PW"; ACME_TOKEN=$LOGIN_TOKEN

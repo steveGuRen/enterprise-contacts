@@ -506,8 +506,15 @@ pub async fn import(
 ) -> Result<Json<Value>, AppError> {
     let mut conn = pool.get()?;
     let session = auth::current_user(&conn, &headers)?;
-    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
-    auth::require_permission(&conn, &session, "contact:export", root_dept_id)?;
+    if employee::permission_grant_count(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:export",
+    )? == 0
+    {
+        return Err(AppError::forbidden("无权限：需要权限 contact:export"));
+    }
 
     // 鉴权通过后才解析 UTF-8/CSV，避免非法 body 抢先返回框架错误。
     let text =
