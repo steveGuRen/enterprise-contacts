@@ -119,6 +119,53 @@ pub fn employee_exists(
     Ok(count > 0)
 }
 
+/// 查询用户通过 contact:read 授权可见的全部部门。
+/// scope=2 的授权递归包含整棵子树，scope=1 只包含授权部门；多条授权取并集。
+/// 不把不可见的祖先加入结果，租户、用户、角色归属和权限码都在 SQL 中严格限定。
+pub fn visible_for_permission(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    permission_code: &str,
+) -> Result<Vec<Dept>, AppError> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE subtree(id) AS (
+             SELECT g.dept_id
+             FROM role_grant g
+             JOIN role r ON r.id = g.role_id AND r.tenant_id = g.tenant_id
+             JOIN role_permission rp ON rp.role_id = r.id
+             JOIN dept root ON root.id = g.dept_id AND root.tenant_id = g.tenant_id
+             WHERE g.tenant_id = ?1 AND g.user_id = ?2 AND rp.code = ?3 AND g.scope = 2
+             UNION
+             SELECT d.id
+             FROM dept d JOIN subtree s ON d.parent_id = s.id
+             WHERE d.tenant_id = ?1
+         ), scope_one(id) AS (
+             SELECT g.dept_id
+             FROM role_grant g
+             JOIN role r ON r.id = g.role_id AND r.tenant_id = g.tenant_id
+             JOIN role_permission rp ON rp.role_id = r.id
+             JOIN dept root ON root.id = g.dept_id AND root.tenant_id = g.tenant_id
+             WHERE g.tenant_id = ?1 AND g.user_id = ?2 AND rp.code = ?3 AND g.scope = 1
+         ), allowed(id) AS (
+             SELECT id FROM subtree
+             UNION
+             SELECT id FROM scope_one
+         )
+         SELECT d.id, d.tenant_id, d.parent_id, d.name, d.code, d.sort_no,
+                d.leader_id, d.status
+         FROM dept d JOIN allowed a ON a.id = d.id
+         WHERE d.tenant_id = ?1
+         ORDER BY d.sort_no ASC, d.id ASC",
+    )?;
+    let rows = stmt.query_map(params![tenant_id, user_id, permission_code], map_dept)?;
+    let mut departments = Vec::new();
+    for row in rows {
+        departments.push(row?);
+    }
+    Ok(departments)
+}
+
 /// 是否还有直接下级部门。
 pub fn has_children(conn: &Connection, tenant_id: i64, dept_id: i64) -> Result<bool, AppError> {
     let count: i64 = conn.query_row(

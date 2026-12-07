@@ -10,6 +10,7 @@ use axum::http::HeaderMap;
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// 新建部门请求。parent_id 省略或为 null 时挂到当前租户根部门下。
 #[derive(Deserialize)]
@@ -318,4 +319,54 @@ pub async fn move_dept(
     let updated = dept::find(&conn, session.tenant_id, dept_id)?
         .ok_or_else(|| AppError::internal("部门移动后查询失败".to_string()))?;
     Ok(view::ok(dept_json(&updated)))
+}
+
+/// 按邻接表递归取出节点，避免依赖父节点在排序结果中的位置。
+fn build_tree_node(
+    id: i64,
+    nodes: &mut HashMap<i64, Value>,
+    children: &HashMap<i64, Vec<i64>>,
+) -> Value {
+    let mut node = nodes.remove(&id).expect("节点只组装一次");
+    let child_ids = children.get(&id).cloned().unwrap_or_default();
+    let child_values = child_ids
+        .into_iter()
+        .map(|child_id| build_tree_node(child_id, nodes, children))
+        .collect::<Vec<_>>();
+    node["children"] = Value::Array(child_values);
+    node
+}
+
+/// 将已按 sort_no、id 排序的可见部门组装为森林。
+/// 父节点不在可见集合中时，当前节点成为一棵新树的根；不补造不可见祖先。
+fn dept_tree(departments: &[dept::Dept]) -> Vec<Value> {
+    let mut nodes: HashMap<i64, Value> = departments
+        .iter()
+        .map(|item| (item.id, dept_json(item)))
+        .collect();
+    let mut children: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut roots = Vec::new();
+    for item in departments {
+        match item.parent_id.filter(|id| nodes.contains_key(id)) {
+            Some(parent_id) => children.entry(parent_id).or_default().push(item.id),
+            None => roots.push(item.id),
+        }
+    }
+    roots
+        .into_iter()
+        .map(|id| build_tree_node(id, &mut nodes, &children))
+        .collect()
+}
+
+/// GET /api/v1/me/tree：当前登录用户按 contact:read 可见范围得到的组织森林。
+/// 技术方案中该接口只要求登录；没有任何可见授权时返回空数组。
+pub async fn my_tree(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let departments =
+        dept::visible_for_permission(&conn, session.tenant_id, session.user_id, "contact:read")?;
+    Ok(view::ok(json!({ "tree": dept_tree(&departments) })))
 }
