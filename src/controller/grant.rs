@@ -226,6 +226,7 @@ pub async fn who_can(
     let code = query_value(&uri, "code")?
         .filter(|c| !c.trim().is_empty())
         .ok_or_else(|| AppError::bad_request("缺少参数 code"))?;
+    let code = code.trim().to_owned();
 
     let dept_count: i64 = conn.query_row(
         "SELECT count(*) FROM dept WHERE id = ?1 AND tenant_id = ?2",
