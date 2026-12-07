@@ -240,3 +240,82 @@ pub async fn delete(
 
     Ok(view::ok(Value::Null))
 }
+
+/// 移动部门请求。新父部门必须显式提供；不接受 tenant_id 等额外字段。
+#[derive(Deserialize)]
+pub struct MoveDeptRequest {
+    pub parent_id: i64,
+}
+
+/// POST /api/v1/depts/{id}/move：只改变目标部门的直接父级。
+/// 禁止移动根部门，禁止移动到自身或后代下；管理操作要求根部门 perm:manage。
+pub async fn move_dept(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let raw_path = original_uri.path();
+    let path_without_action = raw_path
+        .strip_suffix("/move")
+        .ok_or_else(|| AppError::bad_request("移动部门路径不正确"))?;
+    let raw_id = path_without_action
+        .rsplit('/')
+        .next()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("部门 id 必须是整数"))?;
+    let dept_id = dept_id_from_segment(raw_id)?;
+
+    let req: MoveDeptRequest = serde_json::from_slice(&body)
+        .map_err(|e| AppError::bad_request(&format!("请求体格式错误：{e}")))?;
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = dept::find(&tx, session.tenant_id, dept_id)?
+        .ok_or_else(|| AppError::not_found("部门不存在"))?;
+    if target.parent_id.is_none() {
+        return Err(AppError::conflict("租户根部门不能移动"));
+    }
+    let new_parent = dept::find(&tx, session.tenant_id, req.parent_id)?
+        .ok_or_else(|| AppError::not_found("新父部门不存在或不属于当前租户"))?;
+    if dept::is_in_subtree(&tx, session.tenant_id, dept_id, new_parent.id)? {
+        return Err(AppError::conflict("不能把部门移动到自身或自己的下级下面"));
+    }
+    if dept::sibling_name_exists(
+        &tx,
+        session.tenant_id,
+        Some(new_parent.id),
+        &target.name,
+        dept_id,
+    )? {
+        return Err(AppError::conflict(&format!(
+            "新父部门下已存在同名部门 {}",
+            target.name
+        )));
+    }
+
+    dept::update_parent(&tx, session.tenant_id, dept_id, new_parent.id)?;
+    let detail = json!({
+        "name": target.name,
+        "old_parent_id": target.parent_id,
+        "new_parent_id": new_parent.id,
+    })
+    .to_string();
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "dept.move",
+        &format!("dept:{dept_id}"),
+        &detail,
+    )?;
+    tx.commit()?;
+
+    let updated = dept::find(&conn, session.tenant_id, dept_id)?
+        .ok_or_else(|| AppError::internal("部门移动后查询失败".to_string()))?;
+    Ok(view::ok(dept_json(&updated)))
+}

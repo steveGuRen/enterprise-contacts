@@ -163,6 +163,45 @@ pub fn delete(conn: &Connection, tenant_id: i64, dept_id: i64) -> Result<usize, 
     })
 }
 
+/// 判断 candidate_id 是否位于 ancestor_id 的子树中（包含 ancestor_id 自身）。
+/// 递归只沿当前租户的父子边向下，用于阻止把部门移动到自身或后代下面。
+pub fn is_in_subtree(
+    conn: &Connection,
+    tenant_id: i64,
+    ancestor_id: i64,
+    candidate_id: i64,
+) -> Result<bool, AppError> {
+    let found: Option<i64> = conn
+        .query_row(
+            "WITH RECURSIVE subtree(id) AS (
+                 SELECT id FROM dept WHERE id = ?1 AND tenant_id = ?2
+                 UNION ALL
+                 SELECT d.id FROM dept d JOIN subtree s ON d.parent_id = s.id
+                 WHERE d.tenant_id = ?2
+             )
+             SELECT 1 FROM subtree WHERE id = ?3 LIMIT 1",
+            params![ancestor_id, tenant_id, candidate_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// 只修改部门的直接父级和 updated_at，不级联修改后代。
+pub fn update_parent(
+    conn: &Connection,
+    tenant_id: i64,
+    dept_id: i64,
+    new_parent_id: i64,
+) -> Result<usize, AppError> {
+    let changed = conn.execute(
+        "UPDATE dept SET parent_id = ?1, updated_at = datetime('now')
+         WHERE id = ?2 AND tenant_id = ?3",
+        params![new_parent_id, dept_id, tenant_id],
+    )?;
+    Ok(changed)
+}
+
 /// 按部门对象更新基本资料，不修改 parent_id；调用方负责唯一性、负责人和权限检查。
 pub fn update(conn: &Connection, dept: &Dept) -> Result<usize, AppError> {
     let changed = conn.execute(
