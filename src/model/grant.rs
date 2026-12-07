@@ -1,6 +1,221 @@
 use crate::error::AppError;
 use rusqlite::{Connection, OptionalExtension, params};
 
+/// 授权列表中的一行，附带用户名、角色名和部门名。
+#[derive(Debug)]
+pub struct GrantView {
+    pub id: i64,
+    pub user_id: i64,
+    pub username: String,
+    pub role_id: i64,
+    pub role_name: String,
+    pub dept_id: i64,
+    pub dept_name: String,
+    pub scope: i64,
+    pub created_by: i64,
+    pub created_at: String,
+}
+
+/// 校验用户、角色、部门都属于当前租户。返回具体的不存在错误，避免跨租户探测。
+pub fn validate_targets(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    role_id: i64,
+    dept_id: i64,
+) -> Result<(), AppError> {
+    let user_count: i64 = conn.query_row(
+        "SELECT count(*) FROM user WHERE id = ?1 AND tenant_id = ?2",
+        params![user_id, tenant_id],
+        |r| r.get(0),
+    )?;
+    if user_count == 0 {
+        return Err(AppError::not_found("用户不存在"));
+    }
+    let role_count: i64 = conn.query_row(
+        "SELECT count(*) FROM role WHERE id = ?1 AND tenant_id = ?2",
+        params![role_id, tenant_id],
+        |r| r.get(0),
+    )?;
+    if role_count == 0 {
+        return Err(AppError::not_found("角色不存在"));
+    }
+    let dept_count: i64 = conn.query_row(
+        "SELECT count(*) FROM dept WHERE id = ?1 AND tenant_id = ?2",
+        params![dept_id, tenant_id],
+        |r| r.get(0),
+    )?;
+    if dept_count == 0 {
+        return Err(AppError::not_found("部门不存在"));
+    }
+    Ok(())
+}
+
+/// 相同用户、角色、部门、范围的授权是否已存在。
+pub fn duplicate_exists(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    role_id: i64,
+    dept_id: i64,
+    scope: i64,
+) -> Result<bool, AppError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM role_grant
+         WHERE tenant_id = ?1 AND user_id = ?2 AND role_id = ?3 AND dept_id = ?4 AND scope = ?5",
+        params![tenant_id, user_id, role_id, dept_id, scope],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// 新增授权，返回授权 id。调用方负责事务和审计。
+pub fn insert(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    role_id: i64,
+    dept_id: i64,
+    scope: i64,
+    created_by: i64,
+) -> Result<i64, AppError> {
+    conn.execute(
+        "INSERT INTO role_grant
+         (tenant_id, user_id, role_id, dept_id, scope, created_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![tenant_id, user_id, role_id, dept_id, scope, created_by],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// 按 id + 租户删除授权，返回删除行数。
+pub fn delete(conn: &Connection, tenant_id: i64, grant_id: i64) -> Result<usize, AppError> {
+    let deleted = conn.execute(
+        "DELETE FROM role_grant WHERE id = ?1 AND tenant_id = ?2",
+        params![grant_id, tenant_id],
+    )?;
+    Ok(deleted)
+}
+
+/// 查询一条授权的简短信息，供删除审计使用。
+pub fn find_target(
+    conn: &Connection,
+    tenant_id: i64,
+    grant_id: i64,
+) -> Result<Option<(i64, i64, i64, i64)>, AppError> {
+    let row = conn
+        .query_row(
+            "SELECT user_id, role_id, dept_id, scope FROM role_grant
+             WHERE id = ?1 AND tenant_id = ?2",
+            params![grant_id, tenant_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(row)
+}
+
+const GRANT_SELECT: &str = "
+    SELECT g.id, g.user_id, u.username, g.role_id, r.name,
+           g.dept_id, d.name, g.scope, g.created_by, g.created_at
+    FROM role_grant g
+    JOIN user u ON u.id = g.user_id
+    JOIN role r ON r.id = g.role_id
+    JOIN dept d ON d.id = g.dept_id";
+
+fn map_grant(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrantView> {
+    Ok(GrantView {
+        id: row.get(0)?,
+        user_id: row.get(1)?,
+        username: row.get(2)?,
+        role_id: row.get(3)?,
+        role_name: row.get(4)?,
+        dept_id: row.get(5)?,
+        dept_name: row.get(6)?,
+        scope: row.get(7)?,
+        created_by: row.get(8)?,
+        created_at: row.get(9)?,
+    })
+}
+
+/// 列出本租户授权；user_id 为 Some 时只看该用户。按 id 倒序。
+pub fn list(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: Option<i64>,
+) -> Result<Vec<GrantView>, AppError> {
+    let mut sql = format!("{GRANT_SELECT} WHERE g.tenant_id = ?1");
+    if user_id.is_some() {
+        sql.push_str(" AND g.user_id = ?2");
+    }
+    sql.push_str(" ORDER BY g.id DESC");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = if let Some(user_id) = user_id {
+        stmt.query_map(params![tenant_id, user_id], map_grant)?
+    } else {
+        stmt.query_map(params![tenant_id], map_grant)?
+    };
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 某部门上拥有指定权限的用户。向上查找授权部门；scope=1 只在本部门生效。
+pub fn who_can(
+    conn: &Connection,
+    tenant_id: i64,
+    dept_id: i64,
+    code: &str,
+) -> Result<Vec<(i64, String, Option<i64>)>, AppError> {
+    let sql = "
+        WITH RECURSIVE up(id) AS (
+            SELECT d.id FROM dept d WHERE d.id = ?1 AND d.tenant_id = ?2
+            UNION ALL
+            SELECT d.parent_id FROM dept d JOIN up ON d.id = up.id
+            WHERE d.parent_id IS NOT NULL AND d.tenant_id = ?2
+        )
+        SELECT DISTINCT u.id, u.username, u.employee_id
+        FROM role_grant g
+        JOIN role_permission rp ON rp.role_id = g.role_id
+        JOIN up ON up.id = g.dept_id
+        JOIN user u ON u.id = g.user_id
+        WHERE g.tenant_id = ?2 AND rp.code = ?3
+          AND (g.dept_id = ?1 OR g.scope = 2)
+        ORDER BY u.id";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![dept_id, tenant_id, code], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// 当前用户的有效权限按部门展开。返回 (权限码, 生效部门 id)，已去重。
+pub fn effective_permissions(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+) -> Result<Vec<(String, i64)>, AppError> {
+    let sql = "
+        WITH RECURSIVE reach(grant_id, dept_id) AS (
+            SELECT g.id, g.dept_id
+            FROM role_grant g
+            WHERE g.tenant_id = ?1 AND g.user_id = ?2
+            UNION
+            SELECT r.grant_id, d.id
+            FROM dept d
+            JOIN reach r ON d.parent_id = r.dept_id
+            JOIN role_grant g ON g.id = r.grant_id
+            WHERE g.scope = 2 AND d.tenant_id = ?1
+        )
+        SELECT DISTINCT rp.code, r.dept_id
+        FROM reach r
+        JOIN role_grant g ON g.id = r.grant_id
+        JOIN role_permission rp ON rp.role_id = g.role_id
+        ORDER BY rp.code, r.dept_id";
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params![tenant_id, user_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 /// 判断账号在某个部门上是否拥有某个权限。
 ///
 /// 对某个部门授权后：
@@ -19,7 +234,7 @@ pub fn has_permission(
     // up：dept_id 和它的全部上级部门
     let sql = "
         WITH RECURSIVE up(id) AS (
-            SELECT ?1
+            SELECT d.id FROM dept d WHERE d.id = ?1 AND d.tenant_id = ?2
             UNION ALL
             SELECT d.parent_id FROM dept d JOIN up ON d.id = up.id
             WHERE d.parent_id IS NOT NULL AND d.tenant_id = ?2

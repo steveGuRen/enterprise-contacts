@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod grant;
 pub mod role;
 pub mod tenant;
 pub mod user;
@@ -23,6 +24,16 @@ pub fn router(pool: DbPool) -> Router {
         .route(
             "/api/v1/roles/{id}",
             routing::put(role::update).delete(role::delete),
+        )
+        .route(
+            "/api/v1/grants",
+            routing::post(grant::create).get(grant::list),
+        )
+        .route("/api/v1/grants/who-can", routing::get(grant::who_can))
+        .route("/api/v1/grants/{id}", routing::delete(grant::delete))
+        .route(
+            "/api/v1/me/permissions",
+            routing::get(grant::my_permissions),
         )
         .route("/{*path}", routing::any(not_found))
         .with_state(pool)
