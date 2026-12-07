@@ -24,7 +24,9 @@ pub fn router(pool: DbPool) -> Router {
         .route("/api/v1/employees", routing::post(employee::create))
         .route(
             "/api/v1/employees/{id}",
-            routing::put(employee::update).delete(employee::delete),
+            routing::put(employee::update)
+                .delete(employee::delete)
+                .get(employee::get),
         )
         .route(
             "/api/v1/roles/{id}",

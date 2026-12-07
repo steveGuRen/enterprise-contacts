@@ -171,6 +171,79 @@ pub fn mark_left(conn: &Connection, tenant_id: i64, employee_id: i64) -> Result<
     Ok(updated)
 }
 
+/// 当前用户拥有指定权限的授权部门数（不限 scope）。
+/// 用于区分“完全没有该权限”（1003）与“有权限但目标不在可见范围”（1004）。
+pub fn permission_grant_count(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+) -> Result<i64, AppError> {
+    let count = conn.query_row(
+        "SELECT count(*)
+         FROM role_grant g
+         JOIN role_permission rp ON rp.role_id = g.role_id
+         JOIN dept d ON d.id = g.dept_id AND d.tenant_id = g.tenant_id
+         WHERE g.tenant_id = ?1 AND g.user_id = ?2 AND rp.code = ?3",
+        params![tenant_id, user_id, code],
+        |r| r.get(0),
+    )?;
+    Ok(count)
+}
+
+/// 可见部门集合：scope=2 的授权部门及全部后代（递归 CTE 使用 UNION 去重，
+/// 并限制后代属于当前租户），加上 scope=1 的授权部门；多条授权取并集。
+/// 参数顺序固定为 tenant_id、user_id、code。
+pub const VISIBLE_DEPTS_CTE: &str = "
+WITH RECURSIVE sub(id) AS (
+    SELECT g.dept_id
+    FROM role_grant g
+    JOIN role_permission rp ON rp.role_id = g.role_id
+    JOIN dept d ON d.id = g.dept_id AND d.tenant_id = g.tenant_id
+    WHERE g.tenant_id = ?1 AND g.user_id = ?2 AND rp.code = ?3 AND g.scope = 2
+    UNION
+    SELECT d.id
+    FROM dept d
+    JOIN sub s ON d.parent_id = s.id
+    WHERE d.tenant_id = ?1
+), visible_dept(id) AS (
+    SELECT id FROM sub
+    UNION
+    SELECT g.dept_id
+    FROM role_grant g
+    JOIN role_permission rp ON rp.role_id = g.role_id
+    JOIN dept d ON d.id = g.dept_id AND d.tenant_id = g.tenant_id
+    WHERE g.tenant_id = ?1 AND g.user_id = ?2 AND rp.code = ?3 AND g.scope = 1
+)";
+
+/// 员工详情：按 id + 租户读取，并要求部门在指定权限的可见集合内。
+/// 返回员工和部门名；范围外或不存在均为 None。
+pub fn find_visible_with_dept(
+    conn: &Connection,
+    tenant_id: i64,
+    user_id: i64,
+    code: &str,
+    employee_id: i64,
+) -> Result<Option<(Employee, String)>, AppError> {
+    let sql = format!(
+        "{VISIBLE_DEPTS_CTE}
+         SELECT e.id, e.tenant_id, e.emp_no, e.name, e.pinyin_full, e.pinyin_abbr,
+                e.mobile, e.email, e.title, e.dept_id, e.status, d.name
+         FROM employee e
+         JOIN dept d ON d.id = e.dept_id AND d.tenant_id = e.tenant_id
+         JOIN visible_dept v ON v.id = e.dept_id
+         WHERE e.id = ?4 AND e.tenant_id = ?1"
+    );
+    let result = conn
+        .query_row(
+            &sql,
+            params![tenant_id, user_id, code, employee_id],
+            |row| Ok((map_employee(row)?, row.get(11)?)),
+        )
+        .optional()?;
+    Ok(result)
+}
+
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,

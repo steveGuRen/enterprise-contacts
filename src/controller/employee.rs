@@ -30,7 +30,7 @@ fn optional_text(value: Option<String>) -> String {
 }
 
 /// 从原始 URI 指定位置解析整数 id，避免 Path<String> 在鉴权前做 UTF-8 校验。
-#[allow(dead_code)] // 节点 26–27 起继续复用
+#[allow(dead_code)] // 节点 27 起用于部门成员路径
 pub fn path_id(uri: &OriginalUri, position_from_end: usize, label: &str) -> Result<i64, AppError> {
     let segment = uri
         .path()
@@ -244,4 +244,43 @@ pub async fn delete(
     }
 
     Ok(view::ok(Value::Null))
+}
+
+/// GET /api/v1/employees/{id}：返回当前用户可见的员工详情及部门名。
+/// 没有任何 contact:read 授权时 1003；有该权限但目标不可见、不存在或跨租户时 1004。
+pub async fn get(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    if employee::permission_grant_count(&conn, session.tenant_id, session.user_id, "contact:read")?
+        == 0
+    {
+        return Err(AppError::forbidden("无权限：需要权限 contact:read"));
+    }
+    let employee_id = path_id(&original_uri, 0, "员工")?;
+
+    let (employee, dept_name) = employee::find_visible_with_dept(
+        &conn,
+        session.tenant_id,
+        session.user_id,
+        "contact:read",
+        employee_id,
+    )?
+    .ok_or_else(|| AppError::not_found("员工不存在或不在可见范围"))?;
+    Ok(view::ok(json!({
+        "id": employee.id,
+        "emp_no": employee.emp_no,
+        "name": employee.name,
+        "pinyin_full": employee.pinyin_full,
+        "pinyin_abbr": employee.pinyin_abbr,
+        "mobile": employee.mobile,
+        "email": employee.email,
+        "title": employee.title,
+        "dept_id": employee.dept_id,
+        "dept_name": dept_name,
+        "status": employee.status,
+    })))
 }
