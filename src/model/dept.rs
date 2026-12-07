@@ -166,6 +166,34 @@ pub fn visible_for_permission(
     Ok(departments)
 }
 
+/// 返回指定根实际子树中每个部门相对根的深度（根为 0）。
+/// 仅供根查询计算深度；调用方仍需与可见集合取交集，不能据此输出不可见部门。
+pub fn subtree_depths(
+    conn: &Connection,
+    tenant_id: i64,
+    root_id: i64,
+) -> Result<std::collections::HashMap<i64, i64>, AppError> {
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE subtree(id, depth) AS (
+             SELECT id, 0 FROM dept WHERE id = ?1 AND tenant_id = ?2
+             UNION ALL
+             SELECT d.id, s.depth + 1
+             FROM dept d JOIN subtree s ON d.parent_id = s.id
+             WHERE d.tenant_id = ?2
+         )
+         SELECT id, depth FROM subtree",
+    )?;
+    let rows = stmt.query_map(params![root_id, tenant_id], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut depths = std::collections::HashMap::new();
+    for row in rows {
+        let (id, depth) = row?;
+        depths.insert(id, depth);
+    }
+    Ok(depths)
+}
+
 /// 是否还有直接下级部门。
 pub fn has_children(conn: &Connection, tenant_id: i64, dept_id: i64) -> Result<bool, AppError> {
     let count: i64 = conn.query_row(

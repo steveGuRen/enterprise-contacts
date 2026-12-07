@@ -6,7 +6,7 @@ use crate::view;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -369,4 +369,123 @@ pub async fn my_tree(
     let departments =
         dept::visible_for_permission(&conn, session.tenant_id, session.user_id, "contact:read")?;
     Ok(view::ok(json!({ "tree": dept_tree(&departments) })))
+}
+
+/// 解析单个 query 参数；百分号编码按 UTF-8 解码，重复参数视为非法。
+fn query_param(uri: &Uri, key: &str) -> Result<Option<String>, AppError> {
+    let raw_query = uri.query().unwrap_or("");
+    let mut values = Vec::new();
+    for pair in raw_query.split('&').filter(|pair| !pair.is_empty()) {
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decoded_key = percent_encoding::percent_decode_str(raw_key)
+            .decode_utf8()
+            .map_err(|_| AppError::bad_request("查询参数编码不合法"))?;
+        if decoded_key == key {
+            let decoded_value = percent_encoding::percent_decode_str(raw_value)
+                .decode_utf8()
+                .map_err(|_| AppError::bad_request("查询参数编码不合法"))?;
+            values.push(decoded_value.into_owned());
+        }
+    }
+    if values.len() > 1 {
+        return Err(AppError::bad_request(&format!("查询参数 {key} 不能重复")));
+    }
+    Ok(values.pop())
+}
+
+fn parse_optional_id(value: Option<String>, key: &str) -> Result<Option<i64>, AppError> {
+    value
+        .map(|raw| {
+            raw.parse::<i64>()
+                .map_err(|_| AppError::bad_request(&format!("{key} 必须是整数")))
+        })
+        .transpose()
+}
+
+fn filter_depth(
+    departments: Vec<dept::Dept>,
+    depths: &HashMap<i64, i64>,
+    max_depth: Option<i64>,
+) -> Vec<dept::Dept> {
+    match max_depth {
+        Some(max_depth) => departments
+            .into_iter()
+            .filter(|item| {
+                depths
+                    .get(&item.id)
+                    .is_some_and(|depth| *depth <= max_depth)
+            })
+            .collect(),
+        None => departments,
+    }
+}
+
+/// GET /api/v1/depts/tree：返回当前用户可见的部门森林，可选 root_id/dept_id 和 depth。
+/// 本接口要求至少拥有一个 contact:read 可见授权；根参数不可见时统一 1004。
+pub async fn tree(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Result<Json<Value>, AppError> {
+    let conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let visible =
+        dept::visible_for_permission(&conn, session.tenant_id, session.user_id, "contact:read")?;
+    if visible.is_empty() {
+        return Err(AppError::forbidden("无权限：没有可见的 contact:read 部门"));
+    }
+
+    let root_id_param = parse_optional_id(query_param(&uri, "root_id")?, "root_id")?;
+    let dept_id_param = parse_optional_id(query_param(&uri, "dept_id")?, "dept_id")?;
+    let requested_root = match (root_id_param, dept_id_param) {
+        (Some(root_id), Some(dept_id)) if root_id != dept_id => {
+            return Err(AppError::bad_request(
+                "root_id 与 dept_id 同时出现时必须一致",
+            ));
+        }
+        (Some(root_id), _) => Some(root_id),
+        (None, Some(dept_id)) => Some(dept_id),
+        (None, None) => None,
+    };
+    let depth = query_param(&uri, "depth")?
+        .map(|raw| {
+            raw.parse::<i64>()
+                .map_err(|_| AppError::bad_request("depth 必须是非负整数"))
+                .and_then(|depth| {
+                    if depth < 0 {
+                        Err(AppError::bad_request("depth 必须是非负整数"))
+                    } else {
+                        Ok(depth)
+                    }
+                })
+        })
+        .transpose()?;
+
+    let mut selected = visible;
+    let depths = if let Some(root_id) = requested_root {
+        let root = selected
+            .iter()
+            .find(|item| item.id == root_id)
+            .ok_or_else(|| AppError::not_found("根部门不存在、跨租户或不在可见范围"))?;
+        let depths = dept::subtree_depths(&conn, session.tenant_id, root.id)?;
+        selected.retain(|item| depths.contains_key(&item.id));
+        depths
+    } else if depth.is_some() {
+        // 无根参数时，以每个可见森林根为深度 0；不可见祖先不参与深度计算。
+        let mut depths = HashMap::new();
+        for root in &selected {
+            let parent_visible = root
+                .parent_id
+                .is_some_and(|parent_id| selected.iter().any(|item| item.id == parent_id));
+            if !parent_visible {
+                depths.extend(dept::subtree_depths(&conn, session.tenant_id, root.id)?);
+            }
+        }
+        depths
+    } else {
+        HashMap::new()
+    };
+
+    let selected = filter_depth(selected, &depths, depth);
+    Ok(view::ok(json!({ "tree": dept_tree(&selected) })))
 }
