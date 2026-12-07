@@ -5,7 +5,8 @@ use crate::model::{self, PERMISSIONS};
 use crate::sql_log;
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
+use std::path::Path;
 
 /// 连接池类型。controller 通过 State 拿到它，再用 pool.get() 取连接。
 pub type DbPool = Pool<SqliteConnectionManager>;
@@ -46,6 +47,39 @@ pub fn open(config: &Config) -> Result<DbPool, AppError> {
     seed(&mut conn, &config.default_tenant_name)?;
     tracing::info!("数据库就绪：{}", config.db_path.display());
     Ok(pool)
+}
+
+/// 在服务运行期间生成一致性的整库备份，不执行建表、seed 或其他写入。
+pub fn backup_to(config: &Config, output: &Path) -> Result<(), String> {
+    if !config.db_path.exists() {
+        return Err(format!("原数据库不存在：{}", config.db_path.display()));
+    }
+
+    // symlink_metadata 不跟随符号链接：任何已存在的目录、文件或链接都拒绝覆盖。
+    match std::fs::symlink_metadata(output) {
+        Ok(_) => {
+            return Err(format!("输出路径已存在，拒绝覆盖：{}", output.display()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("检查输出路径 {} 失败：{e}", output.display())),
+    }
+
+    let conn = Connection::open_with_flags(
+        &config.db_path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("打开原数据库失败：{e}"))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| format!("设置数据库等待超时失败：{e}"))?;
+
+    let output_str = output
+        .to_str()
+        .ok_or_else(|| "输出路径必须是有效的 UTF-8 字符串".to_string())?;
+
+    // VACUUM INTO 自己也不会覆盖已有文件；这里绑定路径，避免把用户输入拼进 SQL。
+    conn.execute("VACUUM INTO ?1", rusqlite::params![output_str])
+        .map_err(|e| format!("生成备份失败：{e}"))?;
+    Ok(())
 }
 
 /// 写入内置权限码；tenant 表为空时创建默认租户。
