@@ -160,6 +160,17 @@ pub fn update_profile(
     Ok(updated)
 }
 
+/// 软删除：只把在职状态改为 0，不改 updated_at 或其他资料。
+/// 已经离职的员工返回 0 行，供接口实现幂等删除且不重复写审计。
+pub fn mark_left(conn: &Connection, tenant_id: i64, employee_id: i64) -> Result<usize, AppError> {
+    let updated = conn.execute(
+        "UPDATE employee SET status = 0
+         WHERE id = ?1 AND tenant_id = ?2 AND status = 1",
+        params![employee_id, tenant_id],
+    )?;
+    Ok(updated)
+}
+
 pub fn map_employee(row: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
     Ok(Employee {
         id: row.get(0)?,

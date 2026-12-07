@@ -30,7 +30,7 @@ fn optional_text(value: Option<String>) -> String {
 }
 
 /// 从原始 URI 指定位置解析整数 id，避免 Path<String> 在鉴权前做 UTF-8 校验。
-#[allow(dead_code)] // 节点 25–27 起继续复用
+#[allow(dead_code)] // 节点 26–27 起继续复用
 pub fn path_id(uri: &OriginalUri, position_from_end: usize, label: &str) -> Result<i64, AppError> {
     let segment = uri
         .path()
@@ -205,4 +205,43 @@ pub async fn update(
     tx.commit()?;
 
     Ok(view::ok(json!({ "id": employee_id })))
+}
+
+/// DELETE /api/v1/employees/{id}：把本租户员工标记为离职（软删除）。
+/// 重复删除已经离职的员工幂等成功，不重复写审计；行及其他字段保持不变。
+pub async fn delete(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let employee_id = path_id(&original_uri, 0, "员工")?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = employee::find(&tx, session.tenant_id, employee_id)?
+        .ok_or_else(|| AppError::not_found("员工不存在"))?;
+
+    if target.status == 1 {
+        let updated = employee::mark_left(&tx, session.tenant_id, employee_id)?;
+        if updated == 0 {
+            return Err(AppError::not_found("员工不存在"));
+        }
+        audit::insert(
+            &tx,
+            session.tenant_id,
+            Some(session.user_id),
+            "employee.delete",
+            &format!("employee:{employee_id}"),
+            "{}",
+        )?;
+        tx.commit()?;
+    } else {
+        // 已离职员工重复删除：成功且不再写审计，事务无需提交。
+        drop(tx);
+    }
+
+    Ok(view::ok(Value::Null))
 }
