@@ -104,3 +104,37 @@ pub fn create(
     )?;
     Ok(conn.last_insert_rowid())
 }
+
+/// 负责人必须是本租户员工；是否离职不影响其作为负责人。
+pub fn employee_exists(
+    conn: &Connection,
+    tenant_id: i64,
+    employee_id: i64,
+) -> Result<bool, AppError> {
+    let count: i64 = conn.query_row(
+        "SELECT count(*) FROM employee WHERE id = ?1 AND tenant_id = ?2",
+        params![employee_id, tenant_id],
+        |r| r.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+/// 按部门对象更新基本资料，不修改 parent_id；调用方负责唯一性、负责人和权限检查。
+pub fn update(conn: &Connection, dept: &Dept) -> Result<usize, AppError> {
+    let changed = conn.execute(
+        "UPDATE dept
+         SET name = ?1, code = ?2, sort_no = ?3, leader_id = ?4, status = ?5,
+             updated_at = datetime('now')
+         WHERE id = ?6 AND tenant_id = ?7",
+        params![
+            dept.name,
+            dept.code,
+            dept.sort_no,
+            dept.leader_id,
+            dept.status,
+            dept.id,
+            dept.tenant_id
+        ],
+    )?;
+    Ok(changed)
+}

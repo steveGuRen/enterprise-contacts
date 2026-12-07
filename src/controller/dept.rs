@@ -5,7 +5,7 @@ use crate::model::{audit, dept, tenant};
 use crate::view;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{OriginalUri, State};
 use axum::http::HeaderMap;
 use rusqlite::TransactionBehavior;
 use serde::Deserialize;
@@ -75,4 +75,112 @@ pub async fn create(
     let created = dept::find(&conn, session.tenant_id, dept_id)?
         .ok_or_else(|| AppError::internal("部门创建后查询失败".to_string()))?;
     Ok(view::ok(dept_json(&created)))
+}
+
+/// 完整更新部门资料；五个字段都必须出现，leader_id 可为 null。
+#[derive(Deserialize)]
+pub struct UpdateDeptRequest {
+    pub name: String,
+    pub code: String,
+    pub sort_no: i64,
+    // Value 使字段缺失在反序列化阶段报错；null 与员工 id 在下方另行校验。
+    pub leader_id: Value,
+    pub status: i64,
+}
+
+/// 从原始 URI 的指定位置解析部门 id，避免 Path<String> 在鉴权前处理非法 UTF-8。
+fn dept_id_from_segment(raw: &str) -> Result<i64, AppError> {
+    let decoded = percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .map_err(|_| AppError::bad_request("部门 id 必须是整数"))?;
+    decoded
+        .parse()
+        .map_err(|_| AppError::bad_request("部门 id 必须是整数"))
+}
+
+/// PUT /api/v1/depts/{id}：修改本租户部门的名称、编码、排序、负责人和状态。
+/// 移动父部门只能走 move 接口；管理操作统一要求根部门 perm:manage。
+pub async fn update(
+    State(pool): State<DbPool>,
+    headers: HeaderMap,
+    original_uri: OriginalUri,
+    body: Bytes,
+) -> Result<Json<Value>, AppError> {
+    let mut conn = pool.get()?;
+    let session = auth::current_user(&conn, &headers)?;
+    let root_dept_id = tenant::root_dept_id(&conn, session.tenant_id)?;
+    auth::require_permission(&conn, &session, "perm:manage", root_dept_id)?;
+
+    let raw_id = original_uri
+        .path()
+        .rsplit('/')
+        .next()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| AppError::bad_request("部门 id 必须是整数"))?;
+    let dept_id = dept_id_from_segment(raw_id)?;
+    let req: UpdateDeptRequest = serde_json::from_slice(&body)
+        .map_err(|e| AppError::bad_request(&format!("请求体格式错误：{e}")))?;
+    let name = req.name.trim();
+    let code = req.code.trim();
+    if name.is_empty() || code.is_empty() {
+        return Err(AppError::bad_request("name、code 都不能为空"));
+    }
+    if req.status != 0 && req.status != 1 {
+        return Err(AppError::bad_request("status 只能是 0 或 1"));
+    }
+    let leader_id = if req.leader_id.is_null() {
+        None
+    } else {
+        Some(
+            req.leader_id
+                .as_i64()
+                .filter(|id| *id > 0)
+                .ok_or_else(|| AppError::bad_request("leader_id 必须是员工 id 或 null"))?,
+        )
+    };
+
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let target = dept::find(&tx, session.tenant_id, dept_id)?
+        .ok_or_else(|| AppError::not_found("部门不存在"))?;
+    if let Some(employee_id) = leader_id
+        && !dept::employee_exists(&tx, session.tenant_id, employee_id)?
+    {
+        return Err(AppError::not_found("负责人不存在或不属于当前租户"));
+    }
+    if dept::code_exists(&tx, session.tenant_id, code, dept_id)? {
+        return Err(AppError::conflict(&format!("部门编码 {code} 已存在")));
+    }
+    if dept::sibling_name_exists(&tx, session.tenant_id, target.parent_id, name, dept_id)? {
+        return Err(AppError::conflict(&format!("同级部门名称 {name} 已存在")));
+    }
+
+    let mut changes = target.clone();
+    changes.name = name.to_string();
+    changes.code = code.to_string();
+    changes.sort_no = req.sort_no;
+    changes.leader_id = leader_id;
+    changes.status = req.status;
+    dept::update(&tx, &changes)?;
+    let detail = json!({
+        "name": name,
+        "code": code,
+        "sort_no": req.sort_no,
+        "leader_id": leader_id,
+        "status": req.status,
+        "parent_id": target.parent_id,
+    })
+    .to_string();
+    audit::insert(
+        &tx,
+        session.tenant_id,
+        Some(session.user_id),
+        "dept.update",
+        &format!("dept:{dept_id}"),
+        &detail,
+    )?;
+    tx.commit()?;
+
+    let updated = dept::find(&conn, session.tenant_id, dept_id)?
+        .ok_or_else(|| AppError::internal("部门更新后查询失败".to_string()))?;
+    Ok(view::ok(dept_json(&updated)))
 }
