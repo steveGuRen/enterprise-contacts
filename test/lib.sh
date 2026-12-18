@@ -4,8 +4,15 @@
 # 读库用仓库自带的 target/debug/dbquery（cargo build 时一起编译），不依赖系统里的 sqlite3 命令。
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="$ROOT/target/debug/contact-server"
-DBQUERY="$ROOT/target/debug/dbquery"
+# 兼容 git worktree 共用 target 时的并发构建：调用方可设置独立 CARGO_TARGET_DIR。
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+case "$TARGET_DIR" in
+  /*) ;;
+  *) TARGET_DIR="$ROOT/$TARGET_DIR" ;;
+esac
+BIN="$TARGET_DIR/debug/contact-server"
+DBQUERY="$TARGET_DIR/debug/dbquery"
+export CARGO_TARGET_DIR="$TARGET_DIR"
 PORT="${PORT:-18080}"
 BASE="http://127.0.0.1:$PORT"
 TEST_ADMIN_PW="Admin_123456"   # 测试用的管理员密码
