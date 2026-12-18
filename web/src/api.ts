@@ -14,6 +14,20 @@ interface ApiResponse<T> {
   data: T
 }
 
+export interface LoginBody {
+  tenant: string
+  username: string
+  password: string
+}
+
+export interface LoginResult {
+  token: string
+}
+
+export function login(body: LoginBody): Promise<LoginResult> {
+  return request<LoginResult>('POST', '/auth/login', body)
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
