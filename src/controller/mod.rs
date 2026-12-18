@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod dept;
+pub mod employee;
 pub mod grant;
 pub mod role;
 pub mod tenant;
@@ -30,6 +31,22 @@ pub fn router(pool: DbPool) -> Router {
             routing::put(dept::update).delete(dept::delete),
         )
         .route("/api/v1/roles", routing::post(role::create).get(role::list))
+        .route(
+            "/api/v1/employees",
+            routing::post(employee::create).get(employee::list),
+        )
+        .route(
+            "/api/v1/depts/{id}/members",
+            routing::get(employee::members),
+        )
+        .route("/api/v1/employees/import", routing::post(employee::import))
+        .route("/api/v1/employees/export", routing::get(employee::export))
+        .route(
+            "/api/v1/employees/{id}",
+            routing::put(employee::update)
+                .delete(employee::delete)
+                .get(employee::get),
+        )
         .route(
             "/api/v1/roles/{id}",
             routing::put(role::update).delete(role::delete),
