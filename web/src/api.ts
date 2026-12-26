@@ -28,6 +28,10 @@ export function login(body: LoginBody): Promise<LoginResult> {
   return request<LoginResult>('POST', '/auth/login', body)
 }
 
+export function logout(): Promise<null> {
+  return request<null>('POST', '/auth/logout')
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
