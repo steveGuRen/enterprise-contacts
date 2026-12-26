@@ -79,6 +79,38 @@ export function getDeptsTree(): Promise<{ tree: DeptNode[] }> {
   return request<{ tree: DeptNode[] }>('GET', '/depts/tree')
 }
 
+export interface Employee {
+  id: number
+  emp_no: string
+  name: string
+  pinyin_full: string
+  pinyin_abbr: string
+  mobile: string
+  email: string
+  title: string
+  dept_id: number
+  dept_name: string
+  status: number
+}
+
+export interface EmployeePage {
+  items: Employee[]
+  total: number
+  page: number
+  page_size: number
+}
+
+export function getDeptMembers(
+  deptId: number,
+  page: number,
+  pageSize: number,
+): Promise<EmployeePage> {
+  return request<EmployeePage>(
+    'GET',
+    `/depts/${deptId}/members?page=${page}&page_size=${pageSize}`,
+  )
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()

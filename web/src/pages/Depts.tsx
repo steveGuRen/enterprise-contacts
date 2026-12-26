@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Card, Col, Descriptions, Empty, Row, Tag, Tree, Typography, message } from 'antd'
+import { Card, Col, Descriptions, Empty, Row, Table, Tag, Tree, Typography, message } from 'antd'
 import type { TreeDataNode } from 'antd'
-import { getDeptsTree } from '../api'
-import type { DeptNode } from '../api'
+import { getDeptMembers, getDeptsTree } from '../api'
+import type { DeptNode, Employee } from '../api'
 
 function toTreeData(node: DeptNode): TreeDataNode {
   return {
@@ -30,6 +30,10 @@ export default function Depts() {
   const [tree, setTree] = useState<DeptNode[]>([])
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState<DeptNode | null>(null)
+  const [members, setMembers] = useState<Employee[]>([])
+  const [memberTotal, setMemberTotal] = useState(0)
+  const [memberPage, setMemberPage] = useState(1)
+  const [membersLoading, setMembersLoading] = useState(false)
 
   async function load() {
     setLoading(true)
@@ -40,6 +44,21 @@ export default function Depts() {
       message.error((e as Error).message)
     } finally {
       setLoading(false)
+    }
+  }
+
+  async function loadMembers(deptId: number, page: number) {
+    setMembersLoading(true)
+    try {
+      const data = await getDeptMembers(deptId, page, 10)
+      setMembers(data.items)
+      setMemberTotal(data.total)
+    } catch (e) {
+      message.error((e as Error).message)
+      setMembers([])
+      setMemberTotal(0)
+    } finally {
+      setMembersLoading(false)
     }
   }
 
@@ -65,9 +84,14 @@ export default function Depts() {
                 onSelect={(keys) => {
                   if (keys.length === 0) {
                     setSelected(null)
+                    setMembers([])
+                    setMemberTotal(0)
                     return
                   }
-                  setSelected(findDept(tree, Number(keys[0])))
+                  const dept = findDept(tree, Number(keys[0]))
+                  setSelected(dept)
+                  setMemberPage(1)
+                  if (dept) loadMembers(dept.id, 1)
                 }}
               />
             )}
@@ -91,6 +115,33 @@ export default function Depts() {
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="请选择部门" />
             )}
           </Card>
+          {selected && (
+            <Card title="部门成员" style={{ marginTop: 16 }}>
+              <Table<Employee>
+                rowKey="id"
+                size="middle"
+                loading={membersLoading}
+                dataSource={members}
+                pagination={{
+                  current: memberPage,
+                  pageSize: 10,
+                  total: memberTotal,
+                  showTotal: (total) => `共 ${total} 条`,
+                  onChange: (page) => {
+                    setMemberPage(page)
+                    loadMembers(selected.id, page)
+                  },
+                }}
+                columns={[
+                  { title: '工号', dataIndex: 'emp_no' },
+                  { title: '姓名', dataIndex: 'name' },
+                  { title: '岗位', dataIndex: 'title' },
+                  { title: '手机', dataIndex: 'mobile' },
+                  { title: '邮箱', dataIndex: 'email' },
+                ]}
+              />
+            </Card>
+          )}
         </Col>
       </Row>
     </>
