@@ -32,6 +32,16 @@ export function logout(): Promise<null> {
   return request<null>('POST', '/auth/logout')
 }
 
+export interface ChangePasswordBody {
+  old_password: string
+  new_password: string
+  confirm_password: string
+}
+
+export function changePassword(body: ChangePasswordBody): Promise<null> {
+  return request<null>('PUT', '/auth/password', body)
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
