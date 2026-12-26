@@ -1,13 +1,17 @@
 import { useEffect, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Dropdown, Form, Input, Layout, Menu, Modal, message } from 'antd'
 import type { MenuProps } from 'antd'
-import { DownOutlined, HomeOutlined, UserOutlined } from '@ant-design/icons'
+import { ApartmentOutlined, DownOutlined, HomeOutlined, UserOutlined } from '@ant-design/icons'
 import * as auth from './auth'
 import { changePassword, getMyPermissions, logout } from './api'
-import Home from './pages/Home'
 
 const { Sider, Header, Content } = Layout
+
+export interface AppOutletContext {
+  perms: string[]
+  permsLoading: boolean
+}
 
 const userMenuItems: MenuProps['items'] = [
   { key: 'password', label: '修改密码' },
@@ -30,6 +34,13 @@ export default function App() {
   const navigate = useNavigate()
   const location = useLocation()
   const username = auth.getUsername()
+
+  const menuItems: MenuProps['items'] = [
+    { key: '/', icon: <HomeOutlined />, label: '首页' },
+    ...(auth.hasPerm('contact:read')
+      ? [{ key: '/depts', icon: <ApartmentOutlined />, label: '组织架构' }]
+      : []),
+  ]
 
   useEffect(() => {
     async function loadPerms() {
@@ -110,9 +121,9 @@ export default function App() {
           </div>
           <Menu
             mode="inline"
-            selectedKeys={location.pathname === '/' ? ['home'] : []}
-            items={[{ key: 'home', icon: <HomeOutlined />, label: '首页' }]}
-            onClick={() => navigate('/')}
+            selectedKeys={[location.pathname]}
+            items={menuItems}
+            onClick={({ key }) => navigate(key)}
             style={{ borderInlineEnd: 'none' }}
           />
         </Sider>
@@ -155,7 +166,7 @@ export default function App() {
             </Dropdown>
           </Header>
           <Content style={{ padding: 24 }}>
-            <Home perms={perms} loading={permsLoading} />
+            <Outlet context={{ perms, permsLoading }} />
           </Content>
         </Layout>
       </Layout>

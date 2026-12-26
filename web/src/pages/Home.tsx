@@ -1,13 +1,10 @@
 import { useEffect, useState } from 'react'
+import { useOutletContext } from 'react-router-dom'
 import { Card, Empty, Space, Tag, Tree, Typography, message } from 'antd'
 import type { TreeDataNode } from 'antd'
 import { PERMISSIONS, getMyTree } from '../api'
 import type { DeptNode } from '../api'
-
-interface HomeProps {
-  perms: string[]
-  loading: boolean
-}
+import type { AppOutletContext } from '../App'
 
 const permNames = new Map(PERMISSIONS.map((item) => [item.code, item.name]))
 
@@ -24,7 +21,8 @@ function toTreeData(node: DeptNode): TreeDataNode {
   }
 }
 
-export default function Home({ perms, loading }: HomeProps) {
+export default function Home() {
+  const { perms, permsLoading } = useOutletContext<AppOutletContext>()
   const [tree, setTree] = useState<DeptNode[]>([])
   const [treeLoading, setTreeLoading] = useState(true)
 
@@ -47,7 +45,7 @@ export default function Home({ perms, loading }: HomeProps) {
       <Typography.Title level={4} style={{ margin: '0 0 16px', fontSize: 20 }}>
         首页
       </Typography.Title>
-      <Card title="我的权限" loading={loading} style={{ marginBottom: 16 }}>
+      <Card title="我的权限" loading={permsLoading} style={{ marginBottom: 16 }}>
         {perms.length === 0 ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无权限" />
         ) : (

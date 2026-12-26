@@ -6,6 +6,8 @@ import zhCN from 'antd/locale/zh_CN'
 import * as auth from './auth'
 import App from './App'
 import Login from './pages/Login'
+import Home from './pages/Home'
+import Depts from './pages/Depts'
 import './index.css'
 
 // 只做登录判断：无令牌访问业务页跳登录，具体权限由后端裁决。
@@ -26,7 +28,10 @@ createRoot(document.getElementById('root')!).render(
             element={auth.getToken() ? <Navigate to="/" replace /> : <Login />}
           />
           <Route element={<RequireLogin />}>
-            <Route path="/" element={<App />} />
+            <Route element={<App />}>
+              <Route path="/" element={<Home />} />
+              <Route path="/depts" element={<Depts />} />
+            </Route>
           </Route>
         </Routes>
       </BrowserRouter>

@@ -75,6 +75,10 @@ export function getMyTree(): Promise<{ tree: DeptNode[] }> {
   return request<{ tree: DeptNode[] }>('GET', '/me/tree')
 }
 
+export function getDeptsTree(): Promise<{ tree: DeptNode[] }> {
+  return request<{ tree: DeptNode[] }>('GET', '/depts/tree')
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
