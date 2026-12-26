@@ -14,6 +14,20 @@ interface ApiResponse<T> {
   data: T
 }
 
+export interface LoginBody {
+  tenant: string
+  username: string
+  password: string
+}
+
+export interface LoginResult {
+  token: string
+}
+
+export function login(body: LoginBody): Promise<LoginResult> {
+  return request<LoginResult>('POST', '/auth/login', body)
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
@@ -26,7 +40,8 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   })
   const json = (await res.json()) as ApiResponse<T>
   if (json.code !== 0) {
-    if (json.code === 1001) {
+    // 登录接口的 1001 是账号或密码错误，需要留给登录页提示，不能清态跳转
+    if (json.code === 1001 && path !== '/auth/login') {
       auth.clear()
       location.href = '/login'
     }
