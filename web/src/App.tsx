@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Card, Dropdown, Form, Input, Layout, Menu, Modal, Typography, message } from 'antd'
+import { Dropdown, Form, Input, Layout, Menu, Modal, message } from 'antd'
 import type { MenuProps } from 'antd'
 import { DownOutlined, HomeOutlined, UserOutlined } from '@ant-design/icons'
 import * as auth from './auth'
-import { changePassword, logout } from './api'
+import { changePassword, getMyPermissions, logout } from './api'
+import Home from './pages/Home'
 
 const { Sider, Header, Content } = Layout
 
@@ -23,10 +24,28 @@ export default function App() {
   const [collapsed, setCollapsed] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const [changing, setChanging] = useState(false)
+  const [perms, setPerms] = useState<string[]>(auth.getPerms())
+  const [permsLoading, setPermsLoading] = useState(true)
   const [form] = Form.useForm<PasswordForm>()
   const navigate = useNavigate()
   const location = useLocation()
   const username = auth.getUsername()
+
+  useEffect(() => {
+    async function loadPerms() {
+      try {
+        const data = await getMyPermissions()
+        const codes = data.items.map((item) => item.code)
+        auth.setPerms(codes)
+        setPerms(codes)
+      } catch (e) {
+        message.error((e as Error).message)
+      } finally {
+        setPermsLoading(false)
+      }
+    }
+    loadPerms()
+  }, [])
 
   function handleLogout() {
     Modal.confirm({
@@ -136,14 +155,7 @@ export default function App() {
             </Dropdown>
           </Header>
           <Content style={{ padding: 24 }}>
-            <Typography.Title level={4} style={{ margin: '0 0 16px', fontSize: 20 }}>
-              首页
-            </Typography.Title>
-            <Card>
-              <Typography.Text type="secondary">
-                前端骨架已就绪，后续节点将逐步接入登录与业务页面。
-              </Typography.Text>
-            </Card>
+            <Home perms={perms} loading={permsLoading} />
           </Content>
         </Layout>
       </Layout>

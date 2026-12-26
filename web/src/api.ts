@@ -42,6 +42,24 @@ export function changePassword(body: ChangePasswordBody): Promise<null> {
   return request<null>('PUT', '/auth/password', body)
 }
 
+export const PERMISSIONS = [
+  { code: 'contact:read', name: '查看通讯录' },
+  { code: 'contact:write', name: '新增、修改、删除员工' },
+  { code: 'contact:export', name: '导入导出' },
+  { code: 'dept:manage', name: '部门增删改、移动' },
+  { code: 'perm:manage', name: '角色、授权与账号管理' },
+  { code: 'audit:read', name: '查看审计日志' },
+]
+
+export interface PermissionItem {
+  code: string
+  dept_ids: number[]
+}
+
+export function getMyPermissions(): Promise<{ items: PermissionItem[] }> {
+  return request<{ items: PermissionItem[] }>('GET', '/me/permissions')
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
