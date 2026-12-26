@@ -1,17 +1,29 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Card, Dropdown, Layout, Menu, Modal, Typography } from 'antd'
+import { Card, Dropdown, Form, Input, Layout, Menu, Modal, Typography, message } from 'antd'
 import type { MenuProps } from 'antd'
 import { DownOutlined, HomeOutlined, UserOutlined } from '@ant-design/icons'
 import * as auth from './auth'
-import { logout } from './api'
+import { changePassword, logout } from './api'
 
 const { Sider, Header, Content } = Layout
 
-const userMenuItems: MenuProps['items'] = [{ key: 'logout', label: '退出登录' }]
+const userMenuItems: MenuProps['items'] = [
+  { key: 'password', label: '修改密码' },
+  { key: 'logout', label: '退出登录' },
+]
+
+interface PasswordForm {
+  old_password: string
+  new_password: string
+  confirm_password: string
+}
 
 export default function App() {
   const [collapsed, setCollapsed] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
+  const [changing, setChanging] = useState(false)
+  const [form] = Form.useForm<PasswordForm>()
   const navigate = useNavigate()
   const location = useLocation()
   const username = auth.getUsername()
@@ -35,85 +47,139 @@ export default function App() {
     })
   }
 
+  function closePasswordModal() {
+    setPasswordOpen(false)
+    form.resetFields()
+  }
+
+  async function onChangePassword(values: PasswordForm) {
+    setChanging(true)
+    try {
+      await changePassword(values)
+      message.success('密码修改成功')
+      closePasswordModal()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setChanging(false)
+    }
+  }
+
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Sider
-        theme="light"
-        width={220}
-        collapsible
-        collapsed={collapsed}
-        onCollapse={setCollapsed}
-        style={{ borderRight: '1px solid #eef0f3' }}
-      >
-        <div
-          style={{
-            height: 56,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            fontSize: 16,
-            fontWeight: 600,
-            color: '#2563eb',
-          }}
+    <>
+      <Layout style={{ minHeight: '100vh' }}>
+        <Sider
+          theme="light"
+          width={220}
+          collapsible
+          collapsed={collapsed}
+          onCollapse={setCollapsed}
+          style={{ borderRight: '1px solid #eef0f3' }}
         >
-          {collapsed ? '通讯录' : '企业通讯录'}
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={location.pathname === '/' ? ['home'] : []}
-          items={[{ key: 'home', icon: <HomeOutlined />, label: '首页' }]}
-          onClick={() => navigate('/')}
-          style={{ borderInlineEnd: 'none' }}
-        />
-      </Sider>
-      <Layout>
-        <Header
-          style={{
-            height: 56,
-            lineHeight: 'normal',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 24px',
-            background: '#fff',
-            borderBottom: '1px solid #eef0f3',
-          }}
-        >
-          <span style={{ fontSize: 14, color: '#8c8c8c' }}>企业通讯录</span>
-          <Dropdown
-            trigger={['click']}
-            menu={{
-              items: userMenuItems,
-              onClick: ({ key }) => {
-                if (key === 'logout') handleLogout()
-              },
+          <div
+            style={{
+              height: 56,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontSize: 16,
+              fontWeight: 600,
+              color: '#2563eb',
             }}
           >
-            <span
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                cursor: 'pointer',
+            {collapsed ? '通讯录' : '企业通讯录'}
+          </div>
+          <Menu
+            mode="inline"
+            selectedKeys={location.pathname === '/' ? ['home'] : []}
+            items={[{ key: 'home', icon: <HomeOutlined />, label: '首页' }]}
+            onClick={() => navigate('/')}
+            style={{ borderInlineEnd: 'none' }}
+          />
+        </Sider>
+        <Layout>
+          <Header
+            style={{
+              height: 56,
+              lineHeight: 'normal',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '0 24px',
+              background: '#fff',
+              borderBottom: '1px solid #eef0f3',
+            }}
+          >
+            <span style={{ fontSize: 14, color: '#8c8c8c' }}>企业通讯录</span>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: userMenuItems,
+                onClick: ({ key }) => {
+                  if (key === 'password') setPasswordOpen(true)
+                  if (key === 'logout') handleLogout()
+                },
               }}
             >
-              <UserOutlined />
-              {username}
-              <DownOutlined style={{ fontSize: 10, color: '#8c8c8c' }} />
-            </span>
-          </Dropdown>
-        </Header>
-        <Content style={{ padding: 24 }}>
-          <Typography.Title level={4} style={{ margin: '0 0 16px', fontSize: 20 }}>
-            首页
-          </Typography.Title>
-          <Card>
-            <Typography.Text type="secondary">
-              前端骨架已就绪，后续节点将逐步接入登录与业务页面。
-            </Typography.Text>
-          </Card>
-        </Content>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  cursor: 'pointer',
+                }}
+              >
+                <UserOutlined />
+                {username}
+                <DownOutlined style={{ fontSize: 10, color: '#8c8c8c' }} />
+              </span>
+            </Dropdown>
+          </Header>
+          <Content style={{ padding: 24 }}>
+            <Typography.Title level={4} style={{ margin: '0 0 16px', fontSize: 20 }}>
+              首页
+            </Typography.Title>
+            <Card>
+              <Typography.Text type="secondary">
+                前端骨架已就绪，后续节点将逐步接入登录与业务页面。
+              </Typography.Text>
+            </Card>
+          </Content>
+        </Layout>
       </Layout>
-    </Layout>
+      <Modal
+        title="修改密码"
+        open={passwordOpen}
+        onOk={() => form.submit()}
+        onCancel={closePasswordModal}
+        confirmLoading={changing}
+        okText="保存"
+        cancelText="取消"
+      >
+        <Form<PasswordForm> form={form} layout="vertical" onFinish={onChangePassword}>
+          <Form.Item
+            name="old_password"
+            label="原密码"
+            rules={[{ required: true, message: '请输入原密码' }]}
+          >
+            <Input.Password autoComplete="current-password" />
+          </Form.Item>
+          <Form.Item
+            name="new_password"
+            label="新密码"
+            rules={[{ required: true, message: '请输入新密码' }]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+          <Form.Item
+            name="confirm_password"
+            label="确认新密码"
+            rules={[{ required: true, message: '请再次输入新密码' }]}
+          >
+            <Input.Password autoComplete="new-password" />
+          </Form.Item>
+        </Form>
+      </Modal>
+    </>
   )
 }
