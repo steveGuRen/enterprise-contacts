@@ -60,6 +60,21 @@ export function getMyPermissions(): Promise<{ items: PermissionItem[] }> {
   return request<{ items: PermissionItem[] }>('GET', '/me/permissions')
 }
 
+export interface DeptNode {
+  id: number
+  parent_id: number | null
+  name: string
+  code: string
+  sort_no: number
+  leader_id: number | null
+  status: number
+  children: DeptNode[]
+}
+
+export function getMyTree(): Promise<{ tree: DeptNode[] }> {
+  return request<{ tree: DeptNode[] }>('GET', '/me/tree')
+}
+
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {}
   const token = auth.getToken()
