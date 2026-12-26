@@ -40,7 +40,8 @@ export async function request<T>(method: string, path: string, body?: unknown): 
   })
   const json = (await res.json()) as ApiResponse<T>
   if (json.code !== 0) {
-    if (json.code === 1001) {
+    // 登录接口的 1001 是账号或密码错误，需要留给登录页提示，不能清态跳转
+    if (json.code === 1001 && path !== '/auth/login') {
       auth.clear()
       location.href = '/login'
     }
